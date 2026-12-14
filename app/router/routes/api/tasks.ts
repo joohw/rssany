@@ -56,12 +56,12 @@ export function registerTasksRoutes(app: Hono): void {
         scheduler.schedule(MANUAL_SOURCES_GROUP, taskId, async () => {
           taskStore.setTaskRunning(taskId);
           try {
-            await crawlSource(ref, {
+            const result = await crawlSource(ref, {
               cacheDir: CACHE_DIR,
               force: true,
               headless: typeof body.headless === "boolean" ? body.headless : true,
             });
-            taskStore.setTaskDone(taskId, { ok: true });
+            taskStore.setTaskDone(taskId, { ok: true, stages: result.stages });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             taskStore.setTaskError(taskId, msg);

@@ -111,6 +111,7 @@ export async function runPipeline(
   item: FeedItem,
   ctx: PipelineContext,
   stepIds?: string[],
+  options: { failOnError?: boolean } = {},
 ): Promise<FeedItem | null> {
   const steps = await getResolvedSteps(stepIds);
   let current = item;
@@ -125,6 +126,9 @@ export async function runPipeline(
         item_url: item.link,
         err: err instanceof Error ? err.message : String(err),
       });
+      if (options.failOnError) {
+        throw new Error(`Pipeline ${step.id} 执行失败: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      }
     }
   }
   return current;

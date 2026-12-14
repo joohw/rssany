@@ -4,6 +4,7 @@ import { fetchHtml as fetchHtmlFn, preCheckAuth } from "./fetcher/index.js";
 import { extractHtml } from "./extractor/index.js";
 import { parseHtml } from "./parser/index.js";
 import { toAuthFlow, getSiteByUrl } from "./site.js";
+import { tryReadFeedItems } from "./feedFallback.js";
 import { AuthRequiredError } from "../../auth/index.js";
 import type { SiteCollector, SiteCollectorContext } from "./site.js";
 import type { Collector, CollectorContext } from "../types.js";
@@ -100,12 +101,14 @@ export function createWebCollector(site: SiteCollector): Collector {
 }
 
 
-/** 通用网页采集器：兜底匹配所有 http/https URL，使用浏览器抓取 + LLM 解析 */
+/** 通用采集器：先识别非标准地址的 Feed，否则沿用浏览器抓取 + LLM 解析。 */
 export const genericWebCollector: Collector = {
   id: "generic",
   pattern: /^https?:\/\//,
   priority: 200,
   async fetchItems(sourceId: string, ctx: CollectorContext): Promise<FeedItem[]> {
+    const feedItems = await tryReadFeedItems(sourceId, ctx);
+    if (feedItems !== undefined) return feedItems;
     const res = await fetchHtmlFn(sourceId, {
       cacheDir: ctx.cacheDir,
       useCache: true,

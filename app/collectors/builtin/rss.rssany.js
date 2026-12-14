@@ -95,8 +95,8 @@ function firstImgSrcFromHtml(html) {
   return m ? trimUrl(m[1]) : undefined;
 }
 
-function looksLikeFeedDocument(text) {
-  return /^\s*(?:<\?[\s\S]*?\?>\s*)*(?:<!DOCTYPE[^>]*>\s*)?<(?:rss|feed|rdf:RDF)\b/i.test(text);
+export function looksLikeFeedDocument(text) {
+  return /^\s*(?:(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)\s*)*<(?:rss|feed|rdf:RDF)(?=[\s/>])/i.test(text);
 }
 
 async function fetchFeedXml(url, ctx) {
@@ -202,8 +202,12 @@ async function parseFeedXml(xml, sourceId, deps) {
 }
 
 export async function fetchItems(sourceId, ctx) {
+  return parseFeedDocument(await fetchFeedXml(sourceId, ctx), sourceId, ctx);
+}
+
+/** Parse an already-fetched XML feed without loading it again in a browser. */
+export async function parseFeedDocument(xml, sourceId, ctx) {
     const { deps } = ctx;
-    const xml = await fetchFeedXml(sourceId, ctx);
     let feed = await parseFeedXml(xml, sourceId, deps);
     if ((feed.items?.length ?? 0) === 0) {
       const fallbackUrl = arxivApiFallbackUrl(sourceId);
