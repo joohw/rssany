@@ -159,6 +159,10 @@ function parseItem(value: unknown, index: number): DbItem {
     id: requiredString(value.id, `items[${index}].id`),
     url: requiredString(value.url, `items[${index}].url`),
     source_url: canonicalHttpSourceRef(requiredString(value.source_url, `items[${index}].source_url`)),
+    ...(value.source_urls === undefined ? {} : {
+      source_urls: (parseStringArray(value.source_urls, `items[${index}].source_urls`) ?? []).map((source) => canonicalHttpSourceRef(source)).filter(Boolean),
+    }),
+    ...(value.pipeline_pending === true ? { pipeline_pending: true } : {}),
     title: nullableString(value.title, `items[${index}].title`),
     author: parseStringArray(value.author, `items[${index}].author`),
     summary: nullableString(value.summary, `items[${index}].summary`),

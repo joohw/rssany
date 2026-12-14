@@ -1,9 +1,7 @@
 // Feeder：根据 URL 生成 RSS，直接通过 Collector 接口驱动，与具体采集器解耦
 
-import { cacheKey, cacheKeyFromCron } from "../core/cacher/index.js";
 import { getCollector } from "../scraper/sources/index.js";
 import { runPipeline } from "../pipeline/index.js";
-import { AuthRequiredError } from "../scraper/auth/index.js";
 import { buildRssXml } from "./rss.js";
 import type { RssChannel, RssEntry } from "./types.js";
 import type { FeedItem } from "../types/feedItem.js";
@@ -57,8 +55,13 @@ function toRssEntry(item: FeedItem, lng?: string | null): RssEntry {
 }
 
 
-/** 同一 URL 的首次生成任务去重（仅在初始 fetch+parse 阶段有效） */
-const generatingKeys = new Map<string, Promise<{ items: FeedItem[] }>>();
+export interface CrawlResult {
+  items: FeedItem[];
+  stages: { fetched: number; inserted: number; processed: number; dropped: number };
+}
+
+/** 同一信源的在途任务必须覆盖抓取、写库及后处理，而不只是下载。 */
+const generatingKeys = new Map<string, Promise<CrawlResult>>();
 
 
 /** Pipeline 上下文 */
@@ -69,17 +72,16 @@ const pipelineCtx: PipelineContext = {
 
 /** 单条 pipeline */
 async function runPipelineOnItem(item: FeedItem, ctx: { sourceUrl: string }): Promise<FeedItem | null> {
-  return runPipeline(item, { ...pipelineCtx, ...ctx });
+  return runPipeline(item, { ...pipelineCtx, ...ctx }, undefined, { failOnError: true });
 }
 
 
 /** 执行生成流程：抓取 → 入库 → 对新条目跑 pipeline → 更新库 */
 async function generateAndCache(
   listUrl: string,
-  key: string,
   config: FeederConfig,
   proxy: string | undefined,
-): Promise<{ items: FeedItem[] }> {
+): Promise<CrawlResult> {
   const { cacheDir = "cache" } = config;
   const headless = resolveHeadlessForFeeder(config);
   const source = getCollector(listUrl);
@@ -88,7 +90,6 @@ async function generateAndCache(
   try {
     items = await source.fetchItems(listUrl, ctx);
   } catch (err) {
-    generatingKeys.delete(key);
     const message = err instanceof Error ? err.message : String(err);
     logger.error("scraper", "抓取失败", { source_url: listUrl, err: message });
     throw err;
@@ -98,44 +99,46 @@ async function generateAndCache(
     i.sourceRef = sourceRefStored;
     i.author = normalizeAuthor(i.author);
   });
-  generatingKeys.delete(key);
   logger.info("scraper", "抓取成功", { source_url: listUrl, count: items.length });
 
   const { gateways: deliverGateways, token: deliverToken } = await getDeliverConfig();
 
-  let newCount = 0;
-  let newIds = new Set<string>();
-  const upsertResult = await upsertItems(items).catch((err) => {
-    logger.warn("db", "upsertItems 失败", { source_url: listUrl, err: err instanceof Error ? err.message : String(err) });
-    return { newCount: 0, newIds: new Set<string>() };
+  const insertion = await upsertItems(items).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn("db", "upsertItems 失败", { source_url: listUrl, err: message });
+    throw new Error(`入库失败: ${message}`, { cause: err });
   });
-  newCount = upsertResult.newCount;
-  newIds = upsertResult.newIds;
 
-  let pipelineDroppedNew = 0;
-  const pipelineDroppedGuids = new Set<string>();
-  const shouldRunPipelineRow = (guid: string) => newIds.has(guid);
-
+  const stages = { fetched: items.length, inserted: insertion.newCount, processed: 0, dropped: 0 };
+  const handled = new Set<string>();
+  const out: FeedItem[] = [];
   for (let i = 0; i < items.length; i++) {
-    if (!shouldRunPipelineRow(items[i].guid)) continue;
-    const processed = await runPipelineOnItem(items[i], { sourceUrl: sourceRefStored });
-    if (!processed) {
-      pipelineDroppedGuids.add(items[i].guid);
-      await deleteItem(items[i].guid).catch((err) =>
-        logger.warn("db", "质量过滤后删除条目失败", { source_url: listUrl, err: err instanceof Error ? err.message : String(err) })
-      );
-      pipelineDroppedNew++;
-    } else {
-      items[i] = processed;
-      updateItemContent(processed).catch((err) =>
-        logger.warn("db", "updateItemContent 失败", { source_url: listUrl, err: err instanceof Error ? err.message : String(err) })
-      );
+    const itemId = insertion.itemIds[i];
+    if (handled.has(itemId)) continue;
+    handled.add(itemId);
+    if (!insertion.pipelinePendingIds.has(itemId)) {
+      out.push({ ...items[i], guid: itemId });
+      continue;
+    }
+    try {
+      const processed = await runPipelineOnItem(items[i], { sourceUrl: sourceRefStored });
+      if (!processed) {
+        await deleteItem(itemId);
+        stages.dropped++;
+      } else {
+        await updateItemContent(processed, itemId);
+        stages.processed++;
+        out.push({ ...processed, guid: itemId });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn("pipeline", "条目处理或保存失败", { source_url: listUrl, itemId, err: message });
+      throw new Error(`后处理失败: ${message}`, { cause: err });
     }
   }
-  if (newCount > 0) {
-    emitFeedUpdated({ sourceUrl: sourceRefStored, newCount: newCount - pipelineDroppedNew });
+  if (stages.processed > 0) {
+    emitFeedUpdated({ sourceUrl: sourceRefStored, newCount: stages.processed });
   }
-  const out = items.filter((item) => !pipelineDroppedGuids.has(item.guid));
   if (deliverGateways.length > 0 && out.length > 0) {
     await Promise.all(
       deliverGateways.map((gateway) =>
@@ -145,40 +148,33 @@ async function generateAndCache(
       ),
     );
   }
-  return { items: out };
+  return { items: out, stages };
 }
 
 
-/** 根据 list URL 获取条目列表：按 cron 或 refresh 策略生成时间窗口 key 用于去重，每次均重新抓取 */
-export async function crawlSource(listUrl: string, config: FeederConfig = {}): Promise<{ items: FeedItem[] }> {
+/** 立即拉取信源；同一信源的重叠调用共享一次完整执行。 */
+export async function crawlSource(listUrl: string, config: FeederConfig = {}): Promise<CrawlResult> {
   beginSourcePull(listUrl);
+  const key = canonicalHttpSourceRef(listUrl);
   try {
-    const source = getCollector(listUrl);
-    const proxy = await getEffectiveProxyForListUrl(listUrl, source);
-    const headless = resolveHeadlessForFeeder(config);
-    const key = config.cron
-      ? cacheKeyFromCron(listUrl, config.cron)
-      : cacheKey(listUrl, config.refreshInterval ?? source.refreshInterval ?? "1day");
-    if (source.preCheck != null) {
-      await source.preCheck(
-        buildCollectorContext({
-          cacheDir: config.cacheDir ?? "cache",
-          headless,
-          proxy,
-        }),
-      );
-    }
-    let task = config.force ? undefined : generatingKeys.get(key);
+    let task = generatingKeys.get(key);
     if (!task) {
-      task = generateAndCache(listUrl, key, config, proxy);
-      if (!config.force) generatingKeys.set(key, task);
+      task = (async () => {
+        const source = getCollector(listUrl);
+        const proxy = await getEffectiveProxyForListUrl(listUrl, source);
+        const headless = resolveHeadlessForFeeder(config);
+        if (source.preCheck != null) {
+          await source.preCheck(buildCollectorContext({ cacheDir: config.cacheDir ?? "cache", headless, proxy }));
+        }
+        return generateAndCache(listUrl, config, proxy);
+      })().finally(() => generatingKeys.delete(key));
+      generatingKeys.set(key, task);
     }
-    const { items } = await task;
+    const result = await task;
     finishSourcePull(listUrl);
-    return { items };
+    return result;
   } catch (err) {
     finishSourcePull(listUrl, err instanceof Error ? err.message : String(err));
-    if (err instanceof AuthRequiredError) throw err;
     throw err;
   }
 }

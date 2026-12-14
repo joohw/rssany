@@ -1,19 +1,18 @@
 // /api/server-info
 
-import { networkInterfaces } from "node:os";
+import { tryGetLanIp } from "../../../core/localNetwork.js";
 import type { Hono } from "hono";
 import { getUpdateSettings, setUpdateSettings } from "../../../config/updateSettings.js";
 import { getUpdateStatus } from "../../../update/index.js";
 
 const PORT = Number(process.env.PORT) || 18473;
+const HOST = process.env.RSSANY_HOST?.trim() || "0.0.0.0";
 
 export function registerServerRoutes(app: Hono): void {
   app.get("/api/server-info", (c) => {
-    const lanIp = Object.values(networkInterfaces())
-      .flat()
-      .find((iface) => iface?.family === "IPv4" && !iface.internal)?.address;
+    const lanIp = HOST === "0.0.0.0" ? tryGetLanIp() : undefined;
     const lanUrl = lanIp ? `http://${lanIp}:${PORT}` : null;
-    return c.json({ port: PORT, lanUrl });
+    return c.json({ port: PORT, lanUrl, pid: process.pid });
   });
 
   app.get("/api/update-settings", async (c) => {

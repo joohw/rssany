@@ -1,6 +1,7 @@
 // SQLite 主库：建表 schema、FTS、FeedItem CRUD 与运行日志库
 // 使用 Node.js 20+ 内置 node:sqlite 模块 (DatabaseSync - 同步API)
 
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -193,7 +194,8 @@ function toDbItem(row: Record<string, unknown>): DbItem {
   } catch {
     /* ignore */
   }
-  return { ...row, author, tags, translations, extra } as DbItem;
+  const { pipeline_pending: _pipelinePending, source_urls: _sourceUrls, ...fields } = row;
+  return { ...fields, author, tags, translations, extra } as DbItem;
 }
 
 function mapRowsToDbItems(rows: Record<string, unknown>[]): DbItem[] {
@@ -216,6 +218,7 @@ export async function getDb(): Promise<DatabaseSync> {
     _db = new DatabaseSync(dbPath);
     _db.exec(`PRAGMA journal_mode = ${MAIN_DB_JOURNAL}`);
     _db.exec("PRAGMA synchronous = NORMAL");
+    _db.exec("PRAGMA foreign_keys = ON");
     initSchema(_db);
     return _db;
   } catch (err: unknown) {
@@ -296,7 +299,8 @@ function initSchema(db: DatabaseSync): void {
       extra       TEXT,
       pub_date    TEXT,
       fetched_at  TEXT NOT NULL,
-      pushed_at   TEXT
+      pushed_at   TEXT,
+      pipeline_pending INTEGER NOT NULL DEFAULT 0
     );
   `);
 
@@ -360,6 +364,24 @@ function initSchema(db: DatabaseSync): void {
   `);
 
   migrateItemsSourceUrlIfNeeded(db);
+  // Keep the legacy item IDs and primary source unchanged. Backfill once;
+  // an explicitly removed membership must not reappear on restart.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_sources'").get()) {
+    db.exec(`
+      BEGIN;
+      CREATE TABLE item_sources (
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        source_url TEXT NOT NULL,
+        PRIMARY KEY (item_id, source_url)
+      );
+      CREATE INDEX idx_item_sources_source ON item_sources(source_url, item_id);
+      INSERT INTO item_sources SELECT id, source_url FROM items;
+      CREATE TRIGGER item_sources_after_insert AFTER INSERT ON items BEGIN
+        INSERT INTO item_sources (item_id, source_url) VALUES (NEW.id, NEW.source_url);
+      END;
+      COMMIT;
+    `);
+  }
 }
 
 /** 旧库兼容：在依赖新列的索引、视图和查询初始化前补齐可选列。 */
@@ -374,6 +396,7 @@ function ensureItemsColumns(db: DatabaseSync): void {
     ["translations", "TEXT"],
     ["extra", "TEXT"],
     ["pushed_at", "TEXT"],
+    ["pipeline_pending", "INTEGER NOT NULL DEFAULT 0"],
   ] as const;
   const missing = additions.filter(([name]) => !existing.has(name));
   if (missing.length === 0) return;
@@ -414,22 +437,27 @@ function migrateItemsSourceUrlIfNeeded(db: DatabaseSync): void {
 }
 
 /** 批量插入或忽略重复 */
-export async function upsertItems(items: FeedItem[], sourceUrlOverride?: string): Promise<{ newCount: number; newIds: Set<string> }> {
-  if (items.length === 0) return { newCount: 0, newIds: new Set() };
-  const raw = (sourceUrlOverride ?? items[0].sourceRef)?.trim();
-  if (!raw) {
-    throw new Error("upsertItems: 每条 item 须有 sourceRef，或传入 sourceUrlOverride");
-  }
-  const sourceUrl = canonicalHttpSourceRef(raw);
+export async function upsertItems(items: FeedItem[], sourceUrlOverride?: string): Promise<{ newCount: number; newIds: Set<string>; itemIds: string[]; pipelinePendingIds: Set<string> }> {
+  if (items.length === 0) return { newCount: 0, newIds: new Set(), itemIds: [], pipelinePendingIds: new Set() };
+  const sources = items.map((item) => {
+    const source = (sourceUrlOverride ?? item.sourceRef)?.trim();
+    if (!source) throw new Error("upsertItems: 每条 item 须有 sourceRef，或传入 sourceUrlOverride");
+    return canonicalHttpSourceRef(source);
+  });
   return withWriteLock(async () => {
     const db = await getDb();
     const now = new Date().toISOString();
     let newCount = 0;
     const newIds = new Set<string>();
+    const itemIds: string[] = [];
+    const pipelinePendingIds = new Set<string>();
+    const findByUrl = db.prepare("SELECT id, pipeline_pending FROM items WHERE url = ?");
+    const findById = db.prepare("SELECT 1 FROM items WHERE id = ?");
+    const linkSource = db.prepare("INSERT OR IGNORE INTO item_sources (item_id, source_url) VALUES (?, ?)");
 
     const insertStmt = db.prepare(`
-      INSERT OR IGNORE INTO items (id, url, source_url, title, author, summary, image_url, tags, extra, pub_date, fetched_at)
-      VALUES (@id, @url, @sourceUrl, @title, @author, @summary, @imageUrl, @tags, @extra, @pubDate, @fetchedAt)
+      INSERT INTO items (id, url, source_url, title, author, summary, image_url, tags, extra, pub_date, fetched_at, pipeline_pending)
+      VALUES (@id, @url, @sourceUrl, @title, @author, @summary, @imageUrl, @tags, @extra, @pubDate, @fetchedAt, 1)
     `);
     const selectExistingStmt = db.prepare(`
       SELECT title, author, summary, image_url, pub_date, fetched_at
@@ -441,89 +469,110 @@ export async function upsertItems(items: FeedItem[], sourceUrlOverride?: string)
       WHERE id = @id
     `);
 
-    for (const item of items) {
-      const nextTitle = normalizeText(item.title) || null;
-      const nextSummary = normalizeText(item.summary) || null;
-      const nextAuthorArr = normalizeAuthor(item.author);
-      const nextAuthor = nextAuthorArr?.length ? JSON.stringify(nextAuthorArr) : null;
-      const nextPubDate = pubDateToIsoOrNull(item.pubDate);
-      const nextTags = item.tags?.length ? JSON.stringify(item.tags) : null;
-      const nextExtra = item.extra && Object.keys(item.extra).length > 0 ? JSON.stringify(item.extra) : null;
-      const rawImageUrl = item.imageUrl ?? item.coverImg ?? item.cover_img;
-      const nextImageUrl = typeof rawImageUrl === "string" && rawImageUrl.trim() ? rawImageUrl.trim() : null;
+    db.exec("BEGIN TRANSACTION");
+    try {
+      for (const [index, item] of items.entries()) {
+        const sourceUrl = sources[index];
+        const matched = findByUrl.get(item.link) as { id: string; pipeline_pending: number } | undefined;
+        let itemId = matched?.id ?? item.guid;
+        if (!matched && findById.get(itemId)) {
+          // Some feeds reuse local GUIDs for unrelated URLs; only URL equality
+          // may identify an existing canonical row.
+          let attempt = 0;
+          do {
+            itemId = `rssany-${createHash("sha256").update(JSON.stringify([sourceUrl, item.guid, item.link, attempt++])).digest("hex")}`;
+          } while (findById.get(itemId));
+        }
+        itemIds.push(itemId);
+        if (!matched || matched.pipeline_pending) pipelinePendingIds.add(itemId);
+        const nextTitle = normalizeText(item.title) || null;
+        const nextSummary = normalizeText(item.summary) || null;
+        const nextAuthorArr = normalizeAuthor(item.author);
+        const nextAuthor = nextAuthorArr?.length ? JSON.stringify(nextAuthorArr) : null;
+        const nextPubDate = pubDateToIsoOrNull(item.pubDate);
+        const nextTags = item.tags?.length ? JSON.stringify(item.tags) : null;
+        const nextExtra = item.extra && Object.keys(item.extra).length > 0 ? JSON.stringify(item.extra) : null;
+        const rawImageUrl = item.imageUrl ?? item.coverImg ?? item.cover_img;
+        const nextImageUrl = typeof rawImageUrl === "string" && rawImageUrl.trim() ? rawImageUrl.trim() : null;
 
-      const info = insertStmt.run({
-        id: item.guid,
-        url: item.link,
-        sourceUrl,
-        title: nextTitle,
-        author: nextAuthor,
-        summary: nextSummary,
-        imageUrl: nextImageUrl,
-        tags: nextTags,
-        extra: nextExtra,
-        pubDate: nextPubDate,
-        fetchedAt: now,
-      });
-      newCount += Number(info.changes);
-      if (info.changes > 0) {
-        newIds.add(item.guid);
-        continue;
+        if (!matched) {
+          insertStmt.run({
+            id: itemId,
+            url: item.link,
+            sourceUrl,
+            title: nextTitle,
+            author: nextAuthor,
+            summary: nextSummary,
+            imageUrl: nextImageUrl,
+            tags: nextTags,
+            extra: nextExtra,
+            pubDate: nextPubDate,
+            fetchedAt: now,
+          });
+          newCount++;
+          newIds.add(itemId);
+          continue;
+        }
+
+        linkSource.run(itemId, sourceUrl);
+        const existing = selectExistingStmt.get({ id: itemId }) as {
+          title: string | null;
+          author: string | null;
+          summary: string | null;
+          image_url: string | null;
+          pub_date: string | null;
+          fetched_at: string | null;
+        } | undefined;
+        if (!existing) continue;
+
+        const shouldRepairTitle =
+          !!nextTitle &&
+          !isDateOnlyTitle(nextTitle) &&
+          (isDateOnlyTitle(existing.title) || !normalizeText(existing.title));
+        const existingSummaryText = normalizeText(existing.summary ?? "");
+        const shouldClearDuplicatedSummary =
+          nextSummary == null && !!nextTitle && existingSummaryText === nextTitle;
+        const shouldRepairSummary =
+          (!!nextSummary &&
+            (existingSummaryText.length < nextSummary.length ||
+              /!\[[^\]]*\]\([^)]*\)/.test(existingSummaryText))) ||
+          shouldClearDuplicatedSummary;
+        const shouldRepairImageUrl = !!nextImageUrl && !existing.image_url?.trim();
+        const existingAuthorArr = parseAuthorFromDb(existing.author);
+        const shouldRepairAuthor = !!nextAuthorArr?.length && !existingAuthorArr?.length;
+
+        const existingPubDateMs = toMs(existing.pub_date);
+        const existingFetchedAtMs = toMs(existing.fetched_at);
+        const nextPubDateMs = toMs(nextPubDate);
+        const existingPubDateLooksFallback =
+          existingPubDateMs != null &&
+          existingFetchedAtMs != null &&
+          Math.abs(existingPubDateMs - existingFetchedAtMs) <= 5 * 60 * 1000;
+        const shouldRepairPubDate =
+          nextPubDateMs != null &&
+          (existingPubDateMs == null ||
+            (existingPubDateLooksFallback && nextPubDateMs < existingPubDateMs - 24 * 60 * 60 * 1000));
+
+        if (!(shouldRepairTitle || shouldRepairSummary || shouldRepairImageUrl || shouldRepairAuthor || shouldRepairPubDate)) {
+          continue;
+        }
+
+        updateStmt.run({
+          id: itemId,
+          title: shouldRepairTitle ? nextTitle : existing.title,
+          author: shouldRepairAuthor ? nextAuthor : (existing.author ?? null),
+          summary: shouldClearDuplicatedSummary ? null : (shouldRepairSummary ? nextSummary : existing.summary),
+          imageUrl: shouldRepairImageUrl ? nextImageUrl : (existing.image_url ?? null),
+          pubDate: shouldRepairPubDate ? nextPubDate : existing.pub_date,
+          fetchedAt: now,
+        });
       }
-
-      const existing = selectExistingStmt.get({ id: item.guid }) as {
-        title: string | null;
-        author: string | null;
-        summary: string | null;
-        image_url: string | null;
-        pub_date: string | null;
-        fetched_at: string | null;
-      } | undefined;
-      if (!existing) continue;
-
-      const shouldRepairTitle =
-        !!nextTitle &&
-        !isDateOnlyTitle(nextTitle) &&
-        (isDateOnlyTitle(existing.title) || !normalizeText(existing.title));
-      const existingSummaryText = normalizeText(existing.summary ?? "");
-      const shouldClearDuplicatedSummary =
-        nextSummary == null && !!nextTitle && existingSummaryText === nextTitle;
-      const shouldRepairSummary =
-        (!!nextSummary &&
-          (existingSummaryText.length < nextSummary.length ||
-            /!\[[^\]]*\]\([^)]*\)/.test(existingSummaryText))) ||
-        shouldClearDuplicatedSummary;
-      const shouldRepairImageUrl = !!nextImageUrl && !existing.image_url?.trim();
-      const existingAuthorArr = parseAuthorFromDb(existing.author);
-      const shouldRepairAuthor = !!nextAuthorArr?.length && !existingAuthorArr?.length;
-
-      const existingPubDateMs = toMs(existing.pub_date);
-      const existingFetchedAtMs = toMs(existing.fetched_at);
-      const nextPubDateMs = toMs(nextPubDate);
-      const existingPubDateLooksFallback =
-        existingPubDateMs != null &&
-        existingFetchedAtMs != null &&
-        Math.abs(existingPubDateMs - existingFetchedAtMs) <= 5 * 60 * 1000;
-      const shouldRepairPubDate =
-        nextPubDateMs != null &&
-        (existingPubDateMs == null ||
-          (existingPubDateLooksFallback && nextPubDateMs < existingPubDateMs - 24 * 60 * 60 * 1000));
-
-      if (!(shouldRepairTitle || shouldRepairSummary || shouldRepairImageUrl || shouldRepairAuthor || shouldRepairPubDate)) {
-        continue;
-      }
-
-      updateStmt.run({
-        id: item.guid,
-        title: shouldRepairTitle ? nextTitle : existing.title,
-        author: shouldRepairAuthor ? nextAuthor : (existing.author ?? null),
-        summary: shouldClearDuplicatedSummary ? null : (shouldRepairSummary ? nextSummary : existing.summary),
-        imageUrl: shouldRepairImageUrl ? nextImageUrl : (existing.image_url ?? null),
-        pubDate: shouldRepairPubDate ? nextPubDate : existing.pub_date,
-        fetchedAt: now,
-      });
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
     }
-    return { newCount, newIds };
+    return { newCount, newIds, itemIds, pipelinePendingIds };
   });
 }
 
@@ -536,24 +585,31 @@ export async function getExistingIds(guids: string[]): Promise<Set<string>> {
   return new Set(rows.map((r) => r.id));
 }
 
+
 /** 按 guid 更新正文 */
-export async function updateItemContent(item: FeedItem): Promise<void> {
+export async function updateItemContent(item: FeedItem, itemId?: string): Promise<void> {
   return withWriteLock(async () => {
     const db = await getDb();
     const rawImageUrl = item.imageUrl ?? item.coverImg ?? item.cover_img;
     const nextImageUrl = typeof rawImageUrl === "string" && rawImageUrl.trim() ? rawImageUrl.trim() : null;
-    db.prepare(`
+    const result = db.prepare(`
       UPDATE items SET
-        content = COALESCE(content, @content),
+        title = COALESCE(@title, title),
+        summary = COALESCE(@summary, summary),
+        content = COALESCE(@content, content),
         image_url = COALESCE(@imageUrl, image_url),
         author = COALESCE(@author, author),
         pub_date = COALESCE(@pubDate, pub_date),
         tags = @tags,
         translations = COALESCE(@translations, translations),
-        extra = COALESCE(@extra, extra)
-      WHERE id = @id
+        extra = COALESCE(@extra, extra),
+        pipeline_pending = 0
+      WHERE id = COALESCE(@id, (SELECT id FROM items WHERE url = @url))
     `).run({
-      id: item.guid,
+      id: itemId ?? null,
+      url: item.link,
+      title: normalizeText(item.title) || null,
+      summary: normalizeText(item.summary) || null,
       content: item.content ?? null,
       imageUrl: nextImageUrl,
       author: (() => {
@@ -565,6 +621,7 @@ export async function updateItemContent(item: FeedItem): Promise<void> {
       translations: item.translations && Object.keys(item.translations).length > 0 ? JSON.stringify(item.translations) : null,
       extra: item.extra && Object.keys(item.extra).length > 0 ? JSON.stringify(item.extra) : null,
     });
+    if (!result.changes) throw new Error("updateItemContent: 条目不存在");
   });
 }
 
@@ -586,15 +643,17 @@ export async function queryItemsBySource(sourceUrl: string, limit = 50, since?: 
   const sinceClause = since ? "AND COALESCE(pub_date, fetched_at) >= @since" : "";
   const rows = db
     .prepare(`
-      SELECT * FROM items
-      WHERE source_url = @sourceUrl ${sinceClause}
+      SELECT i.*
+      FROM item_sources m JOIN items i ON i.id = m.item_id
+      WHERE m.source_url = @sourceUrl ${sinceClause}
       ORDER BY COALESCE(pub_date, fetched_at) DESC
       LIMIT ${limit}
     `)
-    .all({ sourceUrl: key, since: since?.toISOString() ?? null });
+    .all(since ? { sourceUrl: key, since: since.toISOString() } : { sourceUrl: key });
   return mapRowsToDbItems(rows.map((r) => {
     const obj: Record<string, unknown | null> = {};
     for (const [k, v] of Object.entries(r)) obj[k] = v;
+    obj.source_url = key;
     return obj;
   }));
 }
@@ -615,16 +674,21 @@ export async function queryItems(opts: {
   const { sourceUrl, sourceUrls, author, q, tags: tagsFilter, limit = 20, offset = 0, since, until } = opts;
   const conditions: string[] = [];
   const params: Record<string, unknown> = {};
+  let selectedSource = "i.source_url";
   if (sourceUrl) {
     const key = canonicalHttpSourceRef(sourceUrl);
     if (!key) return { items: [], total: 0 };
-    conditions.push("i.source_url = @sourceUrl");
+    conditions.push("EXISTS (SELECT 1 FROM item_sources m WHERE m.item_id = i.id AND m.source_url = @sourceUrl)");
+    selectedSource = "@sourceUrl";
     params.sourceUrl = key;
   } else if (sourceUrls && sourceUrls.length > 0) {
     const expanded = [...new Set(sourceUrls.map((s) => canonicalHttpSourceRef(s)).filter(Boolean))];
     if (expanded.length === 0) return { items: [], total: 0 };
     const placeholders = expanded.map((_, i) => `@src${i}`).join(", ");
-    conditions.push(`i.source_url IN (${placeholders})`);
+    const sourceMatch = `m.item_id = i.id AND m.source_url IN (${placeholders})`;
+    conditions.push(`EXISTS (SELECT 1 FROM item_sources m WHERE ${sourceMatch})`);
+    selectedSource = `CASE WHEN i.source_url IN (${placeholders}) THEN i.source_url
+      ELSE (SELECT MIN(m.source_url) FROM item_sources m WHERE ${sourceMatch}) END`;
     expanded.forEach((s, i) => { (params as Record<string, unknown>)[`src${i}`] = s; });
   }
   if (author && author.trim().length >= 2) {
@@ -657,7 +721,7 @@ export async function queryItems(opts: {
   const sqlParams = params as unknown as Record<string, string | number | null>;
   const rows = db
     .prepare(`
-      SELECT i.id, i.url, i.source_url, i.title, i.author, i.summary, i.content, i.image_url, i.tags, i.translations, i.extra, i.pub_date, i.fetched_at, i.pushed_at
+      SELECT i.id, i.url, ${selectedSource} AS source_url, i.title, i.author, i.summary, i.content, i.image_url, i.tags, i.translations, i.extra, i.pub_date, i.fetched_at, i.pushed_at
       FROM items i ${where}
       ORDER BY COALESCE(i.pub_date, i.fetched_at) DESC
       LIMIT ${limit} OFFSET ${offset}
@@ -708,40 +772,41 @@ export async function updateItemAfterPipeline(item: FeedItem): Promise<void> {
 /** 导出条目库中的全部字段，供版本化备份使用。 */
 export async function exportAllItems(): Promise<DbItem[]> {
   const db = await getDb();
-  const rows = db
-    .prepare(`
-      SELECT id, url, source_url, title, author, summary, content, image_url, tags,
-             translations, extra, pub_date, fetched_at, pushed_at
-      FROM items
-      ORDER BY fetched_at ASC, id ASC
-    `)
-    .all();
-  return mapRowsToDbItems(rows.map((row) => {
-    const item: Record<string, unknown | null> = {};
-    for (const [key, value] of Object.entries(row)) item[key] = value;
-    return item;
+  const rows = db.prepare(`
+    SELECT i.*, (SELECT json_group_array(m.source_url) FROM item_sources m WHERE m.item_id = i.id) AS source_urls
+    FROM items i ORDER BY fetched_at ASC, id ASC
+  `).all();
+  return rows.map((row) => ({
+    ...toDbItem(row),
+    source_urls: JSON.parse(String(row.source_urls)) as string[],
+    ...(row.pipeline_pending ? { pipeline_pending: true } : {}),
   }));
 }
 
 export type ImportItemsMode = "merge" | "replace";
 
-/** 原样恢复备份条目；merge 时以备份中的 id/url 为准，replace 时先清空现有条目。 */
+/** URL 去重；恢复已有条目时保留原 ID，并合并备份中的信源归属。 */
 export async function importAllItems(
   items: DbItem[],
   mode: ImportItemsMode,
 ): Promise<{ imported: number; inserted: number; updated: number }> {
   return withWriteLock(async () => {
     const db = await getDb();
-    const findExisting = db.prepare("SELECT id FROM items WHERE id = @id OR url = @url LIMIT 1");
-    const deleteExisting = db.prepare("DELETE FROM items WHERE id = @id OR url = @url");
-    const insert = db.prepare(`
+    const findByUrl = db.prepare("SELECT id FROM items WHERE url = ?");
+    const findById = db.prepare("SELECT 1 FROM items WHERE id = ?");
+    const linkSource = db.prepare("INSERT OR IGNORE INTO item_sources (item_id, source_url) VALUES (?, ?)");
+    const save = db.prepare(`
       INSERT INTO items (
         id, url, source_url, title, author, summary, content, image_url, tags,
-        translations, extra, pub_date, fetched_at, pushed_at
+        translations, extra, pub_date, fetched_at, pushed_at, pipeline_pending
       ) VALUES (
         @id, @url, @sourceUrl, @title, @author, @summary, @content, @imageUrl, @tags,
-        @translations, @extra, @pubDate, @fetchedAt, @pushedAt
-      )
+        @translations, @extra, @pubDate, @fetchedAt, @pushedAt, @pipelinePending
+      ) ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title, author = excluded.author, summary = excluded.summary,
+        content = excluded.content, image_url = excluded.image_url, tags = excluded.tags,
+        translations = excluded.translations, extra = excluded.extra, pub_date = excluded.pub_date,
+        fetched_at = excluded.fetched_at, pushed_at = excluded.pushed_at, pipeline_pending = excluded.pipeline_pending
     `);
 
     let inserted = 0;
@@ -750,17 +815,21 @@ export async function importAllItems(
     try {
       if (mode === "replace") db.exec("DELETE FROM items");
       for (const item of items) {
-        const existed = mode === "merge" && Boolean(findExisting.get({ id: item.id, url: item.url }));
-        if (existed) {
-          deleteExisting.run({ id: item.id, url: item.url });
-          updated += 1;
-        } else {
-          inserted += 1;
+        const existing = findByUrl.get(item.url) as { id: string } | undefined;
+        const sourceUrl = canonicalHttpSourceRef(item.source_url);
+        let id = existing?.id ?? item.id;
+        if (!existing && findById.get(id)) {
+          let attempt = 0;
+          do {
+            id = `rssany-${createHash("sha256").update(JSON.stringify([sourceUrl, item.id, item.url, attempt++])).digest("hex")}`;
+          } while (findById.get(id));
         }
-        insert.run({
-          id: item.id,
+        if (existing) updated++;
+        else inserted++;
+        save.run({
+          id,
           url: item.url,
-          sourceUrl: canonicalHttpSourceRef(item.source_url),
+          sourceUrl,
           title: item.title,
           author: item.author?.length ? JSON.stringify(item.author) : null,
           summary: item.summary,
@@ -772,7 +841,12 @@ export async function importAllItems(
           pubDate: item.pub_date,
           fetchedAt: item.fetched_at,
           pushedAt: item.pushed_at,
+          pipelinePending: item.pipeline_pending ? 1 : 0,
         });
+        for (const member of [sourceUrl, ...(item.source_urls ?? [])]) {
+          const normalized = canonicalHttpSourceRef(member);
+          if (normalized) linkSource.run(id, normalized);
+        }
       }
       db.exec("COMMIT");
     } catch (error) {
@@ -828,23 +902,31 @@ export async function deleteItem(id: string): Promise<boolean> {
   if (!id?.trim()) return false;
   return withWriteLock(async () => {
     const db = await getDb();
-    const row = db.prepare("SELECT rowid FROM items WHERE id = @id").get({ id: id.trim() }) as { rowid: number } | undefined;
-    if (!row) return false;
-    db.prepare("DELETE FROM items_fts WHERE rowid = @rowid").run({ rowid: row.rowid });
-    const info = db.prepare("DELETE FROM items WHERE id = @id").run({ id: id.trim() });
+    const info = db.prepare("DELETE FROM items WHERE id = ?").run(id.trim());
     return Number(info.changes) > 0;
   });
 }
 
-/** 按 source_url 删除条目 */
+/** 解除信源归属；只有未被其他信源引用的条目才删除。 */
 export async function deleteItemsBySourceUrl(sourceUrl: string): Promise<number> {
   if (!sourceUrl?.trim()) return 0;
   const key = canonicalHttpSourceRef(sourceUrl.trim());
   if (!key) return 0;
   return withWriteLock(async () => {
     const db = await getDb();
-    const info = db.prepare("DELETE FROM items WHERE source_url = @sourceUrl").run({ sourceUrl: key });
-    return Number(info.changes);
+    db.exec("BEGIN TRANSACTION");
+    try {
+      const removed = db.prepare("DELETE FROM item_sources WHERE source_url = ?").run(key);
+      db.prepare(`DELETE FROM items WHERE source_url = ?
+        AND NOT EXISTS (SELECT 1 FROM item_sources m WHERE m.item_id = items.id)`).run(key);
+      db.prepare(`UPDATE items SET source_url = (SELECT MIN(m.source_url) FROM item_sources m WHERE m.item_id = items.id)
+        WHERE source_url = ?`).run(key);
+      db.exec("COMMIT");
+      return Number(removed.changes);
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   });
 }
 
@@ -894,11 +976,11 @@ export async function getSourceStats(): Promise<
   const db = await getDb();
   const rows = db
     .prepare(`
-      SELECT source_url,
+      SELECT m.source_url,
              COUNT(*) as count,
-             SUM(CASE WHEN julianday(fetched_at) >= julianday('now', '-7 days') THEN 1 ELSE 0 END) as count_7d,
-             MAX(COALESCE(pub_date, fetched_at)) as latest_at
-      FROM items GROUP BY source_url ORDER BY count DESC
+             SUM(CASE WHEN julianday(i.fetched_at) >= julianday('now', '-7 days') THEN 1 ELSE 0 END) as count_7d,
+             MAX(COALESCE(i.pub_date, i.fetched_at)) as latest_at
+      FROM item_sources m JOIN items i ON i.id = m.item_id GROUP BY m.source_url ORDER BY count DESC
     `)
     .all() as { source_url: string; count: number; count_7d: number; latest_at: string | null }[];
   return mergeSourceStatsRows(rows);
@@ -1110,6 +1192,8 @@ export interface DbItem {
   id: string;
   url: string;
   source_url: string;
+  source_urls?: string[];
+  pipeline_pending?: boolean;
   title: string | null;
   author: string[] | null;
   summary: string | null;
