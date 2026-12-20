@@ -68,6 +68,7 @@ The response contains `taskId`. Poll `GET /api/tasks/:id` or subscribe to `GET /
 - Collectors: `GET/POST /api/collectors`, `GET/PUT/DELETE /api/collectors/:id`.
 - Pipelines: `GET/POST /api/pipelines`, `POST /api/pipelines/validate`, `GET/PUT/DELETE /api/pipelines/:id`, and `GET/PUT /api/pipeline` for arrangement.
 - Settings: `GET/PUT /api/proxy`, `/api/tags`, `/api/llm`, `/api/deliver`, `/api/update-settings`.
+- Use `PUT /api/deliver` with `url` or `urls` and an optional `token`. Responses expose `urls` and `hasToken`. New URLs require an explicit token for authentication. `POST /api/deliver/test` sends a sample batch with `sourceRef` set to `rssany-deliver-test` to the supplied URLs or the saved ones. It does not save changes. Only HTTP 2xx counts as success.
 - Diagnostics: `GET /admin/parse/*`, `GET /admin/extractor/*`, `GET /auth/check`, `POST /auth/open`, `POST /auth/ensure`.
 
 ## Destructive endpoints

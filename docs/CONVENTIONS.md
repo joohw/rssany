@@ -67,7 +67,7 @@ HTTP / 调度器 → feeder 协调
   → upsertItems()（写库、去重）
   → pipeline（固定链，每条一次）→ updateItemContent()
   → buildRssXml() / API 返回
-  → deliver.url 出站 POST（非「外部推条目入站」）
+  → Webhook 出站 POST（deliver.url 或 deliver.urls，仅投递条目批次）
 ```
 
 ### 错误处理

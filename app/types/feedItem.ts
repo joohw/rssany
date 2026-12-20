@@ -1,7 +1,7 @@
 /**
  * 系统内部统一的 Feed Item 定义
  * 采集器 → Normalizer → RSS Generator
- * 自包含：携带 sourceRef 后，入库 / Signal 投递等无需再单独传 ref。
+ * sourceRef 标识条目所属信源，供入库和出站投递使用。
  */
 
 /** 单语种译文字段（key 为 BCP 47，如 zh-CN、en） */
@@ -85,7 +85,6 @@ export interface FeedItem {
     coverImg?: string;
     /**
      * 封面图：支持 http(s) URL、data URL，或裸 base64（可规范为 data:image/jpeg;base64,...）。
-     * Gateway JSON 字段名 `cover_img`。
      */
     cover_img?: string;
     /** RSS 来源分类（直接来自 feed 的 <category> 字段） */

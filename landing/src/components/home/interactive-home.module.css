@@ -1,28 +1,7 @@
 .homeRoot {
-  --home-max: 78rem;
   position: relative;
   overflow: clip;
   background: var(--background);
-}
-
-.homeRoot::before,
-.homeRoot::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 5;
-  width: 1px;
-  background: rgb(128 128 128 / 0.28);
-  pointer-events: none;
-}
-
-.homeRoot::before {
-  left: max(1.25rem, calc(50% - 39rem));
-}
-
-.homeRoot::after {
-  right: max(1.25rem, calc(50% - 39rem));
 }
 
 .hero {
@@ -33,24 +12,9 @@
   padding: clamp(4.75rem, 10vh, 7rem) 0 0;
 }
 
-.hero::after,
-.story::after {
-  content: "";
-  position: absolute;
-  right: 50%;
-  bottom: 0;
-  width: min(calc(100% - 2.5rem), var(--home-max));
-  height: 1px;
-  transform: translateX(50%);
-  background: var(--border);
-}
-
-.heroInner,
-.storyInner,
-.capabilities,
-.launchSection {
-  width: min(calc(100% - 2.5rem), var(--home-max));
-  margin-inline: auto;
+.hero,
+.story {
+  border-bottom: 1px solid var(--border);
 }
 
 .heroInner {
@@ -111,7 +75,7 @@
   margin-top: clamp(2.1rem, 4vw, 3.15rem);
   margin-right: calc(var(--hero-pad) * -1);
   margin-left: calc(var(--hero-pad) * -1);
-  border: 1px solid var(--border);
+  border-block: 1px solid var(--border);
 }
 
 .installTabs {
@@ -195,10 +159,6 @@
   color: var(--foreground);
 }
 
-.story::after {
-  background: var(--border);
-}
-
 .storyInner {
   padding: clamp(5rem, 10vw, 9rem) 1.25rem;
 }
@@ -239,7 +199,6 @@
   margin-right: -1.25rem;
   margin-left: -1.25rem;
   border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
 }
 
 .stageIndex,
@@ -256,7 +215,6 @@
   flex-direction: column;
   align-items: stretch;
   padding: clamp(1.5rem, 2.5vw, 2rem);
-  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
 
@@ -319,7 +277,6 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
 }
 
 .featureCard {
@@ -327,7 +284,6 @@
   display: flex;
   flex-direction: column;
   padding: clamp(1.4rem, 2.5vw, 2rem);
-  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
 
@@ -408,6 +364,15 @@
 
 .launchCopy a:hover { opacity: 0.58; }
 
+@media (min-width: 900px) {
+  .storyRow + .storyRow,
+  .featureCard:not(:nth-child(3n + 1)) { border-left: 1px solid var(--border); }
+}
+
+@media (min-width: 640px) and (max-width: 899px) {
+  .featureCard:nth-child(even) { border-left: 1px solid var(--border); }
+}
+
 @media (max-width: 899px) {
   .hero { min-height: auto; }
   .sectionHeading,
@@ -418,14 +383,6 @@
 }
 
 @media (max-width: 639px) {
-  .homeRoot::before { left: 1rem; }
-  .homeRoot::after { right: 1rem; }
-  .hero::after,
-  .story::after { width: calc(100% - 2rem); }
-  .heroInner,
-  .storyInner,
-  .capabilities,
-  .launchSection { width: calc(100% - 2rem); }
   .storyInner,
   .capabilities,
   .launchSection { padding-left: 1rem; padding-right: 1rem; }

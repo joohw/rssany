@@ -28,7 +28,7 @@ function authorsFromCommaText(authorRaw) {
   return parts.length > 0 ? parts : undefined;
 }
 
-/** 从 rss-parser 条目上尽量取出配图 URL（入库用 imageUrl，与 Gateway 的 cover_img 对齐）。 */
+/** 从 rss-parser 条目上尽量取出配图 URL，入库时使用 imageUrl。 */
 function extractItemImageUrl(item) {
   const enc = item.enclosure;
   if (enc && typeof enc.url === "string") {

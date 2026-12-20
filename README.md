@@ -23,7 +23,7 @@
 - **Pipeline**：`app/pipeline/` 中的内置步骤及 `.rssany/pipelines/` 中的用户步骤，由 `.rssany/config.json` 的 `pipeline.steps` 编排。
 - **LLM 辅助**：解析、提取、标签、翻译等可按配置走 OpenAI 兼容接口。
 - **站点登录**：需登录的站点通过 Puppeteer 管理 Cookie（与产品用户账号无关）。
-- **可选远端投递**：若 `config.json` 中 `**deliver.url`** 非空，在写库与 pipeline 完成后将条目以 `**{ sourceRef, items }**` JSON **POST** 到该 URL（由 `app/deliver/post.ts` 发送）；留空则仅本地消费。
+- **Webhook 投递**支持将处理后的条目推送到一个或多个完整的 HTTP(S) 地址。留空时仅在本地保存条目。
 - **Web 界面**：React/Vite 构建产物由后端托管；**Feeds** 等需 **邮箱校验**；`**/admin`** 需 `**users.role === 'admin'**`（可从 `**/me**` 进入）。
 
 ---
@@ -70,14 +70,14 @@ rssany start
 
 只对可信 npm 包使用 `sudo npm install -g`；长期使用更推荐 nvm / fnm 或用户级 npm prefix。
 
-安装包内已包含构建好的后端与 Web 界面；用 **`rssany start`** 后台启动并直接返回访问地址（默认 **`http://127.0.0.1:18473/`**，端口可在**运行命令时当前目录**下的 `.env` 里设置 `PORT`）；用 **`rssany stop`** 关闭后台服务并输出执行状态。
+安装包内已包含构建好的后端与 Web 界面；用 **`rssany start`** 后台启动，服务就绪后输出访问地址（默认 **`http://127.0.0.1:18473/`**，端口可在**运行命令时当前目录**下的 `.env` 里设置 `PORT`）。CLI 短暂检查约 3 秒；若进程仍在初始化，会提示后台启动中并返回，可用 **`rssany status`** 查看是否就绪。启动期间退出会报告失败；用户目录中的 `rssany.log` 记录各初始化阶段及耗时。用 **`rssany stop`** 关闭后台服务并输出执行状态。
 
 - **数据目录**：全局安装时落在 **npm prefix 下的 `var/rssany/`**（例如 `~/.local/var/rssany/` 或 nvm 的 `.../node/v22.x/var/rssany/`），与 `lib/node_modules/rssany` 同级，升级 npm 包不会覆盖配置与数据库。源码开发时使用仓库内 **`.rssany/`**。可用 CLI 参数 **`--user-dir <path>`**（简写 **`--dir <path>`**）或环境变量 **`RSSANY_USER_DIR`** 覆盖，CLI 参数优先。
 - **从 `~/.rssany` 迁移**：若新目录尚不存在且旧目录有数据，首次启动会自动迁移。
 - **可选配置**：在启动 `rssany start` 时的**当前目录**放置 `.env`（可参考仓库里的 `.env.example`），用于 JWT、OAuth、SMTP、LLM（如 `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`）等。
 - **重置全部本地数据**（结束占用 `PORT` 的进程并删除用户目录，慎用）：执行 **`rssany reset`**；可用 `rssany reset --user-dir <path>` 指定目标，也可在含 `.env` 的目录下运行以读取 `PORT` / `RSSANY_USER_DIR`。
 
-CLI 名为 **`rssany`**；裸 `rssany` 与 `rssany start` 一样会启动服务。
+CLI 名为 **`rssany`**；裸 `rssany` 与 `rssany start` 一样会启动服务。使用 `rssany --help` 查看用法，`rssany --version` 查看版本；这两个命令不会启动服务。CLI 与后端读取同一份当前目录下的 `.env`，已设置的环境变量优先于 `.env`，`--user-dir` 参数优先级最高。
 
 指定用户数据目录启动时，首次启动会在该目录初始化 `config.json`、`data/`、`cache/`、`collectors/` 和 `pipelines/`：
 
@@ -129,7 +129,7 @@ config.json sources / 信源采集器
   → 调度器触发 fetchItems
   → upsertItems
   → pipeline（每条一次）
-  → [可选] deliver.url POST（出站，非入站 API）
+  → [可选] Webhook POST（deliver.url 或 deliver.urls）
 ```
 
 消费侧：**RSS/XML**、`**/api/*`**、Web UI。
@@ -173,7 +173,33 @@ config.json sources / 信源采集器
 }
 ```
 
-`deliver.url` 非空时会对处理完成的条目向该 URL 发起出站 POST；留空则不投递。
+### Webhook 投递
+
+打开「设置 → Webhook 投递」，每行填写一个完整的接收地址。也可以直接在 `config.json` 中设置 `deliver.url`，或用 `deliver.urls` 数组配置多个地址。可选的 `deliver.token` 会作为 `Authorization: Bearer <token>` 发送到所有地址。
+
+每次抓取并完成 Pipeline 处理后，RssAny 会向每个地址 POST 一批非空条目。请求体为 `{ "sourceRef": "...", "items": [...] }`，其中 `sourceRef` 标识这批条目的来源。批次可能包含之前抓取过的条目，接收方可按 `guid` 去重。变更配置时不会推送信源列表。
+
+点击「发送测试条目」会向当前填写的地址发送同样格式的示例，`sourceRef` 固定为 `rssany-deliver-test`。测试可能触发下游流程。接收方返回 HTTP 2xx 即为成功，无需返回 JSON，也无需提供单独的测试接口。投递不会跟随重定向。
+
+旧版 `deliver.gateway` 和 `deliver.gateways` 已停用。继续使用原接收服务时，请把原来接收条目的完整地址（例如 `https://example.com/api/gateway/items`）填入 Webhook URL。RssAny 不会自动追加路径。
+
+#### 通过 MCP 配置和排查投递
+
+连接 RssAny MCP 后，可以直接告诉助手「先查看当前投递端点，再将全部端点替换为 `https://example.com/hooks/rssany`，不要发送测试条目」。请将示例 URL 换成自己的接收地址。
+
+| 工具 | 参数示例 | 作用 |
+| --- | --- | --- |
+| `list_webhooks` | `{}` | 查看端点序号、协议和主机、是否设置令牌。隐藏路径、查询参数及令牌。 |
+| `set_webhooks` | `{"urls":["https://example.com/hooks/rssany"]}` | 替换全部端点，后续抓取生效。传入 `{"urls":[]}` 停止投递。 |
+| `query_logs` | `{"category":"deliver","level":"warn","limit":10}` | 查询最近 10 条投递告警。 |
+
+新增或替换任意地址时，如未显式提供 `token`，原共享令牌会清除。仅删除部分地址或调整顺序时会保留令牌。建议在设置页填写密钥。保存配置不会触发测试。
+
+排查时可以把下面这句话发给助手。
+
+> 请用 `query_logs` 查询最近 10 条 Webhook 投递告警，参数用 `{"category":"deliver","level":"warn","limit":10}`。按信源、目标序号和错误原因汇总，不要展示密钥或完整的回调地址。
+
+测试结果直接显示在设置页。正式投递只记录失败日志，没有告警时仍需到接收端确认是否收到条目。
 
 ### `config.json` 的 `sources` 片段示例
 
@@ -208,7 +234,7 @@ config.json sources / 信源采集器
 
 ### 官网前端
 
-`landing/` 使用 Next.js 静态导出，并通过 Cloudflare Workers Static Assets 发布。`landing/wrangler.jsonc` 定义 Worker `rssany`、静态资源目录、404 行为，并通过 Workers Route 接管 `rssany.com/*`；已有的 Cloudflare 代理 DNS 记录保留为源站回退，切换时无需等待 DNS 传播。
+`landing/` 使用 Next.js 静态导出，并通过 Cloudflare Workers Static Assets 发布。`landing/wrangler.jsonc` 定义 Worker `rssany`、静态资源目录、404 行为，并通过 Workers Route 接管 `rssany.com/*`；已有的 Cloudflare 代理 DNS 记录仍保留，但只有手动撤销 Route 后才可能回到旧源站。
 
 持续部署由 Cloudflare Workers Builds 直接连接 GitHub 仓库：
 
@@ -219,7 +245,7 @@ config.json sources / 信源采集器
 - Production branch：`main`
 - Non-production branch builds：启用
 
-官网部署不依赖 GitHub Actions、Docker/SSH 凭据或仓库中的 Cloudflare API Secret；本机也可在 `landing/` 中通过 `npm run deploy` 发布。
+远端长期保留 `main`（生产）与 `dev`（非生产版本上传）两个分支。具体操作、验证与回退见 [官网部署与分支流程](docs/landing-deployment.md)。官网部署不依赖 GitHub Actions、Docker/SSH 凭据或仓库中的 Cloudflare API Secret；在 `landing/` 中运行 `npm run deploy` 会直接发布到生产环境。
 
 ---
 

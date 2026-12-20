@@ -1,10 +1,8 @@
-// 将条目 / 信源 POST 到下游 Gateway：路径相对基址固定为 /items、/sources、/test
-
-import type { FeedItem } from "../types/feedItem.js";
-import { pubDateToIsoOrNull } from "../types/feedItem.js";
+import { getDeliverConfig, validateWebhookUrls, type DeliverConfig } from "../config/deliver.js";
 import { logger } from "../core/logger/index.js";
+import { pubDateToIsoOrNull, type FeedItem } from "../types/feedItem.js";
 
-export function feedItemsToPayload(items: FeedItem[]): unknown[] {
+function feedItemsToPayload(items: FeedItem[]) {
   return items.map((i) => ({
     guid: i.guid,
     title: i.title,
@@ -19,120 +17,46 @@ export function feedItemsToPayload(items: FeedItem[]): unknown[] {
   }));
 }
 
-export interface PostDeliverOptions {
-  /** 非空时设置 `Authorization: Bearer <token>`（与 agidaily Gateway 一致） */
-  bearerToken?: string;
-}
-
-/** Gateway 基址（如 https://agidaily.cc/api/gateway）与路径 items | sources | test 拼接 */
-export function joinGatewayPath(gatewayBase: string, segment: "items" | "sources" | "test"): string {
-  const base = gatewayBase.trim().replace(/\/+$/, "");
-  if (!base) return "";
-  return `${base}/${segment}`;
-}
-
-/** POST { sourceRef, items } 到 {gateway}/items */
-export async function postDeliverItems(
-  url: string,
-  sourceRef: string,
-  items: FeedItem[],
-  options?: PostDeliverOptions,
-): Promise<void> {
-  if (!url.trim() || items.length === 0) return;
+/** 正式投递和测试共用请求格式。每批只序列化一次，直接向各完整地址发起 POST。 */
+export async function postWebhooks({ urls, token }: DeliverConfig, sourceRef: string, items: FeedItem[]) {
+  if (!urls.length || !items.length) return [];
+  validateWebhookUrls(urls);
   const body = JSON.stringify({ sourceRef, items: feedItemsToPayload(items) });
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const t = options?.bearerToken?.trim();
-  if (t) headers.Authorization = `Bearer ${t}`;
-  const res = await fetch(url.trim(), {
-    method: "POST",
-    headers,
-    body,
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`);
-  }
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  return Promise.all(urls.map(async (url, index) => {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(120_000),
+      });
+      await res.body?.cancel();
+      return { index, ok: res.ok, status: res.status, message: `HTTP ${res.status}` };
+    } catch (err) {
+      return { index, ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  }));
 }
 
-export async function postDeliverItemsSafe(
-  url: string,
-  sourceRef: string,
-  items: FeedItem[],
-  options?: PostDeliverOptions,
-): Promise<void> {
+/** Webhook 失败只记日志，不影响本地抓取结果。地址的路径和查询参数可能包含密钥。 */
+export async function deliverItems(sourceRef: string, items: FeedItem[]): Promise<void> {
+  if (items.length === 0) return;
   try {
-    await postDeliverItems(url, sourceRef, items, options);
+    const results = await postWebhooks(await getDeliverConfig(), sourceRef, items);
+    for (const result of results) {
+      if (!result.ok) {
+        logger.warn("deliver", "Webhook 投递失败", {
+          target: result.index + 1, sourceRef, count: items.length, err: result.message,
+        });
+      }
+    }
   } catch (err) {
-    logger.warn("deliver", "投递失败", {
-      url,
-      sourceRef,
-      count: items.length,
-      err: err instanceof Error ? err.message : String(err),
+    logger.warn("deliver", "Webhook 投递失败", {
+      sourceRef, count: items.length, err: err instanceof Error ? err.message : String(err),
     });
-  }
-}
-
-/** POST 当前 config.json 中的 sources 片段到 {gateway}/sources */
-export async function postDeliverSources(
-  url: string,
-  sourcesJson: string,
-  options?: PostDeliverOptions,
-): Promise<void> {
-  if (!url.trim() || !sourcesJson.trim()) return;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json; charset=utf-8",
-  };
-  const t = options?.bearerToken?.trim();
-  if (t) headers.Authorization = `Bearer ${t}`;
-  const res = await fetch(url.trim(), {
-    method: "POST",
-    headers,
-    body: sourcesJson,
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`);
-  }
-}
-
-export async function postDeliverSourcesSafe(
-  url: string,
-  sourcesJson: string,
-  options?: PostDeliverOptions,
-): Promise<void> {
-  try {
-    await postDeliverSources(url, sourcesJson, options);
-  } catch (err) {
-    logger.warn("deliver", "信源配置投递失败", {
-      url,
-      err: err instanceof Error ? err.message : String(err),
-    });
-  }
-}
-
-/** POST 连通性测试体到 {gateway}/test（由路由组装的 JSON） */
-export async function postDeliverGatewayTest(
-  gateway: string,
-  body: unknown,
-  options?: PostDeliverOptions,
-): Promise<void> {
-  const url = joinGatewayPath(gateway, "test");
-  if (!url) throw new Error("gateway 不能为空");
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json; charset=utf-8",
-  };
-  const t = options?.bearerToken?.trim();
-  if (t) headers.Authorization = `Bearer ${t}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`);
   }
 }

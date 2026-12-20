@@ -123,6 +123,8 @@ describe("local MCP SSE", () => {
       "get_item",
       "get_source_stats",
       "query_logs",
+      "list_webhooks",
+      "set_webhooks",
       "list_collectors",
       "read_collector",
       "write_collector",
@@ -131,6 +133,11 @@ describe("local MCP SSE", () => {
     expect(tools.find((tool) => tool.name === "write_collector")?.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
+    });
+    expect(tools.find((tool) => tool.name === "list_webhooks")?.annotations.readOnlyHint).toBe(true);
+    expect(tools.find((tool) => tool.name === "set_webhooks")).toMatchObject({
+      inputSchema: { required: ["urls"], additionalProperties: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     });
   });
 });

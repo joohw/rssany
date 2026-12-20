@@ -15,8 +15,7 @@ import { emitFeedUpdated } from "../core/events/index.js";
 import { chatJson, chatText } from "../core/llm.js";
 import type { PipelineContext } from "../pipeline/index.js";
 import { logger } from "../core/logger/index.js";
-import { getDeliverConfig } from "../config/deliver.js";
-import { joinGatewayPath, postDeliverItemsSafe } from "../deliver/post.js";
+import { deliverItems } from "../deliver/post.js";
 import { getEffectiveProxyForListUrl } from "../scraper/subscription/index.js";
 import { canonicalHttpSourceRef } from "../utils/httpSourceRef.js";
 import { beginSourcePull, finishSourcePull } from "../core/sourcePullStatus.js";
@@ -101,8 +100,6 @@ async function generateAndCache(
   generatingKeys.delete(key);
   logger.info("scraper", "抓取成功", { source_url: listUrl, count: items.length });
 
-  const { gateways: deliverGateways, token: deliverToken } = await getDeliverConfig();
-
   let newCount = 0;
   let newIds = new Set<string>();
   const upsertResult = await upsertItems(items).catch((err) => {
@@ -136,15 +133,7 @@ async function generateAndCache(
     emitFeedUpdated({ sourceUrl: sourceRefStored, newCount: newCount - pipelineDroppedNew });
   }
   const out = items.filter((item) => !pipelineDroppedGuids.has(item.guid));
-  if (deliverGateways.length > 0 && out.length > 0) {
-    await Promise.all(
-      deliverGateways.map((gateway) =>
-        postDeliverItemsSafe(joinGatewayPath(gateway, "items"), sourceRefStored, out, {
-          bearerToken: deliverToken || undefined,
-        }),
-      ),
-    );
-  }
+  await deliverItems(sourceRefStored, out);
   return { items: out };
 }
 

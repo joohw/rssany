@@ -1,9 +1,8 @@
 import type { AppLanguage } from "@/i18n/config";
-import { localizedPath, SUPPORTED_LANGUAGES } from "@/i18n/config";
-import { BLOG_POSTS, blogPathname } from "@/lib/blog-data";
+import { localizedPath } from "@/i18n/config";
 import { GITHUB_URL, NPM_URL, SITE_NAME } from "@/lib/site";
 
-export type SeoPageKey = "home" | "blog";
+export type SeoPageKey = "home" | "mcp" | "blog";
 
 type SeoCopy = {
   title: string;
@@ -15,9 +14,9 @@ type SeoCopy = {
 export const SEO_COPY: Record<AppLanguage, Record<SeoPageKey, SeoCopy>> = {
   "zh-CN": {
     home: {
-      title: "rssany - 定制专属信息源",
+      title: "网页转 RSS 与邮件订阅聚合工具 · RssAny 自托管服务",
       description:
-        "RssAny 面向内容生产与资讯工作流，帮你定制网页、RSS、邮件等信源，定时抓取与采集器解析后统一入库，再输出 RSS、JSON API 与 MCP，接入创作与分发管线。",
+        "用 RssAny 将网站列表和邮件简报转成 RSS，合并已有订阅、去重并翻译文章。数据保存在本地，支持 JSON API、Webhook 和 MCP。",
       ogImage: "/use-case-zh.png",
       keywords: [
         "RssAny",
@@ -33,10 +32,16 @@ export const SEO_COPY: Record<AppLanguage, Record<SeoPageKey, SeoCopy>> = {
         "开源",
       ],
     },
+    mcp: {
+      title: "MCP 接入指南 · RssAny",
+      description: "连接本地 RssAny MCP 服务，使用 AI 助手检索订阅、阅读文章和管理采集器。提供客户端配置和工具说明。",
+      ogImage: "/use-case-zh.png",
+      keywords: ["RssAny", "MCP", "RSS", "Codex", "订阅"],
+    },
     blog: {
-      title: "博客 · RssAny 信息源定制与内容管线",
+      title: "RSS 订阅教程与排错指南 · RssAny 博客",
       description:
-        "RssAny 博客：网页/RSS/邮件信源定制、采集器解析、pipeline 加工与 RSS / JSON API / MCP 输出实践。",
+        "从网页转 RSS、Newsletter 订阅到全文提取和自动翻译，学习如何配置 RssAny、排查更新问题并用 MCP 整理每日简报。",
       ogImage: "/use-case-zh.png",
       keywords: [
         "RssAny 博客",
@@ -51,9 +56,9 @@ export const SEO_COPY: Record<AppLanguage, Record<SeoPageKey, SeoCopy>> = {
   },
   en: {
     home: {
-      title: "Curate dedicated feeds for content & news pipelines · rssany",
+      title: "Self-hosted RSS feeds for websites and newsletters · RssAny",
       description:
-        "RssAny helps you curate web, RSS, and email sources for content production and news workflows — fetch, parse, dedupe, enrich, then publish RSS, JSON API, and MCP for editorial tools.",
+        "Turn web pages and email newsletters into RSS, combine subscriptions and store articles locally with RssAny. Connect readers, apps and AI tools via RSS, JSON, webhooks and MCP.",
       ogImage: "/use-case-en.png",
       keywords: [
         "RssAny",
@@ -68,10 +73,16 @@ export const SEO_COPY: Record<AppLanguage, Record<SeoPageKey, SeoCopy>> = {
         "open source",
       ],
     },
+    mcp: {
+      title: "MCP setup guide · RssAny",
+      description: "Connect an MCP client to RssAny to search local feeds, read articles and manage collectors. Includes configuration examples and a tool reference.",
+      ogImage: "/use-case-en.png",
+      keywords: ["RssAny", "MCP", "RSS", "Codex", "feeds"],
+    },
     blog: {
-      title: "Blog · RssAny feed curation & content pipelines",
+      title: "RSS tutorials and troubleshooting · RssAny Blog",
       description:
-        "RssAny blog: curating web/RSS/email sources, collector parsing, pipeline enrichment, and RSS / JSON API / MCP publishing.",
+        "Turn websites and email into RSS, extract full articles, automate translation, troubleshoot missing updates and build daily briefings with MCP.",
       ogImage: "/use-case-en.png",
       keywords: [
         "RssAny blog",
@@ -258,63 +269,4 @@ export function buildHomeJsonLdGraph(options: {
 
 export function getHomeTitle(language: AppLanguage): string {
   return SEO_COPY[language].home.title;
-}
-
-export function buildSitemapEntries(siteUrl: string): Array<{
-  url: string;
-  lastModified: Date;
-  changeFrequency: "weekly" | "monthly";
-  priority: number;
-  alternates: {
-    languages: Record<string, string>;
-  };
-}> {
-  const landingLastModified = new Date("2026-07-12T00:00:00+08:00");
-  const alternatesFor = (pathname: string) => ({
-    languages: {
-      "zh-CN": `${siteUrl}${localizedPath("zh-CN", pathname)}`,
-      en: `${siteUrl}${localizedPath("en", pathname)}`,
-      "x-default": `${siteUrl}${localizedPath("zh-CN", pathname)}`,
-    },
-  });
-
-  const entries: Array<{
-    url: string;
-    lastModified: Date;
-    changeFrequency: "weekly" | "monthly";
-    priority: number;
-    alternates: { languages: Record<string, string> };
-  }> = [];
-
-  for (const language of SUPPORTED_LANGUAGES) {
-    entries.push(
-      {
-        url: `${siteUrl}${localizedPath(language)}`,
-        lastModified: landingLastModified,
-        changeFrequency: "weekly",
-        priority: 1,
-        alternates: alternatesFor("/"),
-      },
-      {
-        url: `${siteUrl}${localizedPath(language, "/blog")}`,
-        lastModified: landingLastModified,
-        changeFrequency: "weekly",
-        priority: 0.88,
-        alternates: alternatesFor("/blog"),
-      },
-    );
-
-    for (const post of BLOG_POSTS) {
-      const pathname = blogPathname(post.slug);
-      entries.push({
-        url: `${siteUrl}${localizedPath(language, pathname)}`,
-        lastModified: new Date(`${post.date}T00:00:00+08:00`),
-        changeFrequency: "monthly",
-        priority: post.priority,
-        alternates: alternatesFor(pathname),
-      });
-    }
-  }
-
-  return entries;
 }

@@ -1,15 +1,3 @@
-.blogRoot {
-  min-height: calc(100svh - var(--app-header-height));
-  background: var(--background);
-}
-
-.blogFrame {
-  width: min(calc(100% - 2.5rem), 78rem);
-  margin-inline: auto;
-  border-right: 1px solid var(--border);
-  border-left: 1px solid var(--border);
-}
-
 .blogHeader {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 31rem);
@@ -36,16 +24,12 @@
   line-height: 1.8;
 }
 
-.postList {
-  border-bottom: 1px solid var(--border);
-}
-
 .postRow {
   display: grid;
   grid-template-columns: 8rem minmax(0, 1fr) 2rem;
   align-items: start;
   gap: clamp(1.5rem, 4vw, 4rem);
-  padding: clamp(2rem, 4vw, 3.5rem) clamp(1.25rem, 3vw, 2.5rem);
+  padding: clamp(1.5rem, 2.8vw, 2.5rem) clamp(1.25rem, 3vw, 2.5rem);
   border-bottom: 1px solid var(--border);
   color: inherit;
   transition: background-color 180ms ease;
@@ -82,12 +66,12 @@
 }
 
 .postCopy h2 {
-  max-width: 30ch;
+  max-width: 46ch;
   margin: 0;
   color: var(--foreground);
   font-size: clamp(1.25rem, 2vw, 1.8rem);
   font-weight: 560;
-  line-height: 1.15;
+  line-height: 1.35;
   letter-spacing: -0.035em;
   text-wrap: balance;
 }
@@ -117,17 +101,12 @@
 .emptyState {
   margin: 0;
   padding: 4rem clamp(1.25rem, 3vw, 2.5rem);
-  border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: 0.8rem;
 }
 
 @media (max-width: 639px) {
-  .blogFrame {
-    width: calc(100% - 2rem);
-  }
-
   .blogHeader {
     grid-template-columns: 1fr;
     gap: 1.5rem;
@@ -139,12 +118,14 @@
   }
 
   .postRow {
-    grid-template-columns: 3.25rem minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
     padding: 2rem 1rem;
   }
 
   .postMeta {
+    flex-direction: row;
+    justify-content: space-between;
     gap: 0.45rem;
   }
 

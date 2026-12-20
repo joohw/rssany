@@ -1,49 +1,45 @@
 ---
-title: RssAny 信源采集器与 config.json 配置入门
-description: 如何用内置站点采集器、自定义 .rssany.js 与 config.json 的 sources 接入网页/RSS/邮件信源并设置刷新策略。
-date: 2026-05-22
+title: RssAny 信源配置实战，如何用 config.json 添加 RSS 和网页
+description: 一份可核对的 sources 示例，解释 ref、refresh 和分组如何工作，以及为什么填了地址却没有文章。
+date: 2026-07-20
 ---
 
-RssAny 的可扩展性来自 **采集器 + 声明式信源配置**。你不需要 fork 主项目就能接入新站点：内置大量 `.rssany.js`，也可在 `~/.rssany/collectors` 覆盖或扩展。
+添加信源前，先看「信源」列表里是否已有同一地址。RssAny 的默认配置带有一些示例订阅。直接调整已有信源的分组与周期，可以避免重复调度。
 
-## 信源类型一览
+## 找到当前实例的配置
 
-| 类型 | 配置要点 | 适用场景 |
-| --- | --- | --- |
-| 站点采集器 | `type: "site"` | 新闻列表、论坛、无 RSS 的站点 |
-| RSS/Atom | 标准 feed URL | 已有 RSS 的媒体 |
-| IMAP 邮件 | 邮箱账号与文件夹 | 订阅邮件、列表推送 |
+日常操作可以直接用 Web 界面保存。需要批量编辑时，全局 npm 安装的默认目录是 `npm prefix -g` 输出目录下的 `var/rssany`，源码开发默认在仓库的 `.rssany`。如果启动时指定过 `--user-dir`，请以指定目录为准。
 
-## config.json 的 sources 示例结构
+先备份 `config.json`。下面展示其中的 `sources` 段，合并数组里的记录，保留其他信源、模型和管线设置。手工编辑文件前停止对应实例，保存后重新启动，让进程加载新配置。
 
-每个信源包含：
-
-- `id` — 唯一标识
-- `type` — `site` / `rss` / `imap` 等
-- `interval` — 刷新间隔（秒）
-- `proxy` — 可选代理
-- 采集器特有字段（如列表 URL、选择器）
-
-修改 `config.json` 的 sources 后会自动刷新调度；条目写入 SQLite，可在 Web UI 查看日志。
-
-## 自定义采集器
-
-1. 在 `~/.rssany/collectors/` 放置 `my-source.rssany.js`。
-2. 实现列表抓取与详情解析（参考内置采集器与 [collectors.md](https://github.com/joohw/rssany/blob/main/docs/collectors.md)）。
-3. 在 `config.json` 的 sources 中引用采集器名。
-
-## pipeline 与输出
-
-解析后的条目进入固定 pipeline（标签、翻译等），可在 `config.json` 启用 LLM 步骤。加工完成后：
-
-- 订阅输出：RSS / JSON Feed
-- 集成输出：JSON API、MCP
-
-详见首页 [管线说明](/#pipeline)。
-
-## 立即尝试
-
-```bash
-npm install -g rssany
-rssany
+```json
+{
+  "sources": [
+    {
+      "ref": "https://techcrunch.com/feed/",
+      "label": "TechCrunch",
+      "group": ["科技", "媒体"],
+      "refresh": "1h"
+    },
+    {
+      "ref": "https://news.ycombinator.com/newest",
+      "label": "HN 最新投稿",
+      "group": ["科技", "社区"],
+      "refresh": "10min"
+    }
+  ]
+}
 ```
+
+## 哪些字段决定抓取结果
+
+- `ref` 是采集器匹配和查询使用的信源标识。`label` 只负责显示，改名不会切换订阅目标。
+- `group` 是从父级到子级的路径。示例里的两个来源都在「科技」下。分组和文章标签分别管理。
+- `refresh` 使用 `10min`、`1h` 或 `1day` 这样的值。已有 `cron` 时先检查它，调度会优先采用该表达式。
+- 通常可以省略 `type`。需要显式指定时，可选 `web`、`rss` 或 `email`。网站采集器依据地址匹配规则工作。
+
+## 确认配置已生效
+
+在本机访问 `http://127.0.0.1:18473/api/sources/groups` 检查分组树，再从界面拉取一个信源。打开 `/api/feed?limit=5`，查看 `sources` 中的名称和 `items` 里的 `sub_title`。前者存在但后者为空时，继续查[抓取与入库日志](/zh-CN/blog/rss-not-updating)。
+
+如果希望每天固定时间更新，参阅[刷新周期与定时任务](/zh-CN/blog/schedule-rss-updates)。
