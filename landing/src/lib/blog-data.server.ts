@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import { cache } from "react";
 import type { AppLanguage } from "@/i18n/config";
 import { localizedPath } from "@/i18n/config";
 import {
-  BLOG_POSTS,
-  blogBySlug,
+  BLOG_SLUGS,
+  blogIndexPath,
   blogPathname,
   type BlogPost,
   type BlogPostMeta,
@@ -35,10 +36,9 @@ function parseFrontmatter(raw: string): { meta: Record<string, string>; body: st
   return { meta, body: match[2].trim() };
 }
 
-function readPostFile(slug: string, language: AppLanguage): BlogPost | null {
+const readPostFile = cache(function readPostFile(slug: string, language: AppLanguage): BlogPost {
   const filename = blogFilename(slug, language);
   const filePath = path.join(BLOG_DIR, filename);
-  if (!fs.existsSync(filePath)) return null;
 
   const raw = fs.readFileSync(filePath, "utf8");
   const { meta, body } = parseFrontmatter(raw);
@@ -47,8 +47,11 @@ function readPostFile(slug: string, language: AppLanguage): BlogPost | null {
     throw new Error(`Blog post "${filename}" is missing required frontmatter field: title`);
   }
 
-  const date = meta.date?.trim() ?? "";
-  const lastModified = date ? new Date(`${date}T00:00:00+08:00`) : new Date();
+  const date = meta.date;
+  const lastModified = meta.updated ?? date;
+  if (![date, lastModified].every((value) => /^\d{4}-\d{2}-\d{2}$/.test(value))) {
+    throw new Error(`Invalid date in ${filename}`);
+  }
 
   return {
     slug,
@@ -58,17 +61,15 @@ function readPostFile(slug: string, language: AppLanguage): BlogPost | null {
     lastModified,
     body,
   };
-}
+});
 
 export function getBlogPost(slug: string, language: AppLanguage): BlogPost | null {
-  if (!blogBySlug(slug)) return null;
+  if (!BLOG_SLUGS.includes(slug)) return null;
   return readPostFile(slug, language);
 }
 
 export function getAllBlogPosts(language: AppLanguage): BlogPostMeta[] {
-  return BLOG_POSTS.map((def) => readPostFile(def.slug, language))
-    .filter((post): post is BlogPost => post !== null)
-    .sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime())
+  return BLOG_SLUGS.map((slug) => readPostFile(slug, language))
     .map(({ slug, title, description, date, lastModified }) => ({
       slug,
       title,
@@ -99,7 +100,7 @@ export function buildBlogPostingJsonLd(options: {
         headline: post.title,
         description: post.description || post.title,
         datePublished: post.date || undefined,
-        dateModified: post.date || undefined,
+        dateModified: post.lastModified,
         inLanguage: language,
         url: pageUrl,
         mainEntityOfPage: { "@type": "WebPage", "@id": pageUrl },
@@ -133,10 +134,11 @@ export function buildBlogPostingJsonLd(options: {
 export function buildBlogIndexJsonLd(options: {
   siteUrl: string;
   language: AppLanguage;
+  page: number;
+  posts: BlogPostMeta[];
 }): Record<string, unknown> {
-  const { siteUrl, language } = options;
-  const pageUrl = `${siteUrl}${localizedPath(language, "/blog")}`;
-  const posts = getAllBlogPosts(language);
+  const { siteUrl, language, page, posts } = options;
+  const pageUrl = `${siteUrl}${localizedPath(language, blogIndexPath(page))}`;
 
   return {
     "@context": "https://schema.org",
@@ -157,5 +159,3 @@ export function buildBlogIndexJsonLd(options: {
     },
   };
 }
-
-export { BLOG_POSTS, blogBySlug } from "@/lib/blog-data";

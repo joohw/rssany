@@ -3,27 +3,27 @@ import type { AppLanguage } from "@/i18n/config";
 import { localizedPath } from "@/i18n/config";
 import { resolvePageCopy, SEO_COPY, type SeoPageKey } from "@/lib/seo-data";
 import { getBlogPost } from "@/lib/blog-data.server";
-import { blogPathname } from "@/lib/blog-data";
+import { blogIndexPath, blogPathname } from "@/lib/blog-data";
 import { normalizePath, PUBLIC_SITE_URL, SITE_NAME } from "@/lib/site";
 
 export type { FaqItem, SeoPageKey } from "@/lib/seo-data";
 export {
   buildHomeJsonLdGraph,
   buildSiteJsonLdGraph,
-  buildSitemapEntries,
   FAQ_ITEMS,
   getHomeTitle,
 } from "@/lib/seo-data";
 
-export function buildPageMetadata(page: SeoPageKey, language: AppLanguage): Metadata {
-  const pathname = page === "home" ? "/" : "/blog";
+export function buildPageMetadata(page: SeoPageKey, language: AppLanguage, pageNumber = 1): Metadata {
+  const pathname = page === "blog" ? blogIndexPath(pageNumber) : page === "home" ? "/" : "/mcp";
   const { title, description, ogImage, keywords } = resolvePageCopy(page, language);
+  const suffix = language === "zh-CN" ? `第 ${pageNumber} 页` : `Page ${pageNumber}`;
 
   return buildMetadataFromCopy({
     language,
     pathname: localizedPath(language, pathname),
     alternatePathname: pathname,
-    title,
+    title: pageNumber > 1 ? `${title} · ${suffix}` : title,
     description,
     ogImage,
     keywords,
@@ -46,7 +46,7 @@ export function buildBlogPostPageMetadata(slug: string, language: AppLanguage): 
     keywords,
     openGraphType: "article",
     publishedTime: post.date || undefined,
-    modifiedTime: post.date || undefined,
+    modifiedTime: post.lastModified,
   });
 }
 

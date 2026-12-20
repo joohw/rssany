@@ -144,11 +144,6 @@ a:visited {
   color: inherit;
 }
 
-a.header-download-button,
-a.header-download-button:visited {
-  color: var(--background);
-}
-
 .app-shell {
   position: relative;
   min-height: 100%;
@@ -239,11 +234,10 @@ a.header-download-button:visited {
   white-space: nowrap;
 }
 
-.header-frame {
+.site-frame {
   width: min(calc(100% - 2.5rem), 78rem);
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  border-left: 1px solid var(--border);
+  margin-inline: auto;
+  border-inline: 1px solid var(--border);
 }
 
 @media (max-width: 639px) {
@@ -256,7 +250,7 @@ a.header-download-button:visited {
     display: none;
   }
 
-  .header-frame {
+  .site-frame {
     width: calc(100% - 2rem);
   }
 }
@@ -389,6 +383,7 @@ a.header-download-button:visited {
 }
 
 .blog-prose {
+  overflow-wrap: anywhere;
   color: var(--foreground);
   font-size: 0.95rem;
   line-height: 1.75;
@@ -399,7 +394,7 @@ a.header-download-button:visited {
 }
 
 .blog-prose h2 {
-  margin-top: 2rem;
+  margin-top: 2.5rem;
   font-size: 1.25rem;
   font-weight: 600;
   color: var(--foreground);
@@ -436,6 +431,14 @@ a.header-download-button:visited {
   margin-top: 0.35rem;
 }
 
+.blog-prose ul { list-style: disc; }
+.blog-prose ol { list-style: decimal; }
+
+.blog-prose blockquote {
+  border-left: 2px solid var(--foreground);
+  padding-inline: 1.25rem;
+}
+
 .blog-prose code {
   font-family: var(--font-mono);
   font-size: 0.85em;
@@ -447,6 +450,7 @@ a.header-download-button:visited {
 
 .blog-prose pre {
   overflow-x: auto;
+  white-space: pre-wrap;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--muted) 65%, transparent);
   padding: 0.85rem 1rem;

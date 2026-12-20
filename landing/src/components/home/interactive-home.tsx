@@ -5,14 +5,16 @@ import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useTranslation } from "react-i18next";
 import { HomeFaq } from "@/components/home/faq";
-import { HomeFooter } from "@/components/home/footer";
 import { GITHUB_URL, NPM_URL } from "@/lib/site";
 import styles from "./interactive-home.module.css";
 
 gsap.registerPlugin(ScrollTrigger);
 
 const FEATURE_KEYS = ["sources", "collectors", "pipeline", "llm", "output", "selfhost"] as const;
-const FEATURE_META = ["多源订阅", "按需扩展", "灵活加工", "智能辅助", "多端输出", "本地掌控"] as const;
+const FEATURE_META = {
+  "zh-CN": ["多源订阅", "按需扩展", "灵活加工", "智能辅助", "多端输出", "本地掌控"],
+  en: ["Sources", "Collectors", "Processing", "AI", "Output", "Self-hosting"],
+};
 const INSTALL_COMMANDS = {
   npm: "npm install -g rssany",
   start: "rssany start",
@@ -222,7 +224,7 @@ export function InteractiveHome() {
             <article key={key} className={styles.featureCard} data-feature-card>
               <div className={styles.featureMeta}>
                 <span>{String(index + 1).padStart(2, "0")}</span>
-                <code>{FEATURE_META[index]}</code>
+                <code>{FEATURE_META[isEnglish ? "en" : "zh-CN"][index]}</code>
               </div>
               <h3>{t(`home.features.${key}.title`)}</h3>
               <p>{t(`home.features.${key}.description`)}</p>
@@ -243,7 +245,6 @@ export function InteractiveHome() {
       </section>
 
       <HomeFaq />
-      <HomeFooter />
     </div>
   );
 }
