@@ -10,7 +10,7 @@ const settingsNavigation = [
   ['/admin/tags', '标签', '管理系统标签库'],
   ['/admin/llm', 'LLM', 'OpenAI 兼容 API 配置'],
   ['/admin/proxy', '代理', '全局代理与代理列表'],
-  ['/admin/deliver', '投递', '下游 URL 与 Bearer 令牌'],
+  ['/admin/deliver', 'Webhook 投递', '将处理后的条目推送到指定地址'],
   ['/admin/backup', '备份与恢复', '导入导出信源、条目、插件和 Pipeline'],
 ] as const
 
@@ -52,15 +52,71 @@ function SavePage({ title, description, load, save, children }: {
   </Page>
 }
 
+type WebhookSettings = { urls: string[]; hasToken: boolean }
+
 export function DeliverPage() {
-  const [gateway, setGateway] = useState(''); const [token, setToken] = useState(''); const [test, setTest] = useState('')
-  const load = async () => { const d = await api<{gateway?:string;token?:string}>('/api/deliver'); setGateway(d.gateway ?? ''); setToken(d.token ?? '') }
-  const save = async () => { await api('/api/deliver', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({gateway,token}) }) }
-  const testIt = async () => { setTest('测试中…'); try { await api('/api/deliver/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gateway,token})}); setTest('连接成功') } catch(e){setTest(String(e))} }
-  return <SavePage title="投递" description="Pipeline 完成后向下游 POST 条目" load={load} save={save}>
-    <label className="block text-sm">下游 URL<input className={`${fieldClass} mt-1.5`} value={gateway} onChange={e=>setGateway(e.target.value)} placeholder="https://example.com/webhook" /></label>
-    <label className="block text-sm">Bearer Token<input className={`${fieldClass} mt-1.5`} value={token} onChange={e=>setToken(e.target.value)} type="password" /></label>
-    <div className="flex items-center gap-3 pt-1"><Button variant="outline" onClick={testIt}>测试连接</Button>{test && <span className={`text-sm ${!test.includes('成功') && !test.includes('中') ? 'text-destructive' : 'text-muted-foreground'}`}>{test}</span>}</div>
+  const [addresses, setAddresses] = useState('')
+  const [token, setToken] = useState('')
+  const [saved, setSaved] = useState<WebhookSettings>({ urls: [], hasToken: false })
+  const [clearToken, setClearToken] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; message: string }>()
+  const urls = addresses.split('\n').map(url => url.trim()).filter(Boolean)
+  const savedUrls = new Set(saved.urls)
+  const canReuseToken = saved.hasToken && urls.length > 0 && urls.every(url => savedUrls.has(url))
+
+  const applySettings = (config: WebhookSettings) => {
+    setSaved(config)
+    setAddresses(config.urls.join('\n'))
+    setToken('')
+    setClearToken(false)
+  }
+  const load = async () => applySettings(await api<WebhookSettings>('/api/deliver'))
+  const request = (method: 'PUT' | 'POST') => ({
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ urls, token: clearToken ? '' : token || undefined }),
+  })
+  const save = async () => applySettings(await api<WebhookSettings>('/api/deliver', request('PUT')))
+  const test = async () => {
+    setTesting(true)
+    setResult(undefined)
+    try {
+      const { results } = await api<{ results: { status: number }[] }>('/api/deliver/test', request('POST'))
+      const statuses = results.map(r => `HTTP ${r.status}`).join('、')
+      setResult({ ok: true, message: `测试成功（${statuses}）` })
+    } catch (err) {
+      setResult({ ok: false, message: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  return <SavePage title="Webhook 投递" description="Pipeline 完成后，将条目和信源标识以 JSON 格式 POST 到每个地址。" load={load} save={save}>
+    <label className="block text-sm">Webhook URL
+      <textarea className={`${fieldClass} mt-1.5 font-mono`} rows={3} spellCheck={false} disabled={testing}
+        value={addresses} onChange={e => { setAddresses(e.target.value); setResult(undefined) }}
+        placeholder="https://example.com/hooks/rssany" />
+      <span className="mt-1 block text-xs text-muted-foreground">每行填写一个完整地址。清空并保存即可停止投递。</span>
+    </label>
+    <label className="block text-sm">Bearer Token（可选）
+      <input className={`${fieldClass} mt-1.5`} type="password" autoComplete="off" disabled={testing || clearToken}
+        placeholder={canReuseToken && !clearToken ? '已配置，留空沿用' : '未填写时不发送令牌'}
+        value={token} onChange={e => { setToken(e.target.value); setResult(undefined) }} />
+      <span className="mt-1.5 block text-xs text-muted-foreground">
+        {saved.hasToken && !canReuseToken ? '地址变更后，保存将清除原令牌。如需鉴权，请重新填写。' : '填写后，所有地址都会收到这个令牌。'}
+      </span>
+    </label>
+    {(canReuseToken || clearToken) && !token && <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={clearToken} disabled={testing}
+        onChange={e => { setClearToken(e.target.checked); setResult(undefined) }} />
+      清除已保存的令牌
+    </label>}
+    <div className="flex flex-wrap items-center gap-3 pt-1">
+      <Button variant="outline" onClick={test} disabled={testing || !addresses.trim()}>{testing ? '发送中…' : '发送测试条目'}</Button>
+      <span className="text-xs text-muted-foreground">向上方每个地址发送一条示例，可能触发下游操作。无需先保存。</span>
+    </div>
+    {result && <Notice error={!result.ok}>{result.message}</Notice>}
   </SavePage>
 }
 

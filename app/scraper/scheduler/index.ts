@@ -1,12 +1,10 @@
 // 信源调度：根据 config.json 中的 sources refresh 定时触发 getItems，使用通用调度器
 
 import { watch } from "node:fs";
-import { getAllSources, getSourcesRaw } from "../subscription/index.js";
+import { getAllSources } from "../subscription/index.js";
 import { resolveRef } from "../subscription/types.js";
 import { crawlSource } from "../../feeder/index.js";
 import { CONFIG_PATH } from "../../config/paths.js";
-import { getDeliverConfig } from "../../config/deliver.js";
-import { joinGatewayPath, postDeliverSourcesSafe } from "../../deliver/post.js";
 import type { RefreshInterval } from "../../utils/refreshInterval.js";
 import { refreshIntervalToCron } from "../../utils/refreshInterval.js";
 import * as scheduler from "../../scheduler/index.js";
@@ -34,23 +32,6 @@ function createPullTask(ref: string, cacheDir: string, cronExpr: string): schedu
 export const SOURCES_GROUP = "sources";
 /** 手动拉取使用独立通道，避免被定时抓取占满 SOURCES_GROUP 的并发槽。 */
 export const MANUAL_SOURCES_GROUP = "sources-manual";
-
-/** config.json 变更且 config.deliver.gateways 非空时，向每个 {gateway}/sources POST 当前信源 JSON */
-async function deliverSourcesConfigIfConfigured(): Promise<void> {
-  const { gateways, token } = await getDeliverConfig();
-  if (gateways.length === 0) return;
-  let raw: string;
-  try {
-    raw = await getSourcesRaw();
-  } catch {
-    return;
-  }
-  await Promise.all(
-    gateways.map((gateway) =>
-      postDeliverSourcesSafe(joinGatewayPath(gateway, "sources"), raw, { bearerToken: token || undefined }),
-    ),
-  );
-}
 
 async function rescheduleSources(cacheDir: string, runNow: boolean): Promise<void> {
   scheduler.unscheduleGroup(SOURCES_GROUP);
@@ -85,9 +66,7 @@ export async function initScheduler(cacheDir: string): Promise<void> {
     const watcher = watch(CONFIG_PATH, () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        void rescheduleSources(cacheDir, false)
-          .then(() => deliverSourcesConfigIfConfigured())
-          .catch(() => {});
+        void rescheduleSources(cacheDir, false).catch(() => {});
       }, 500);
     });
     watcher.on("error", () => {});

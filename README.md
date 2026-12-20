@@ -23,7 +23,7 @@
 - **Pipeline**：`app/pipeline/` 中的内置步骤及 `.rssany/pipelines/` 中的用户步骤，由 `.rssany/config.json` 的 `pipeline.steps` 编排。
 - **LLM 辅助**：解析、提取、标签、翻译等可按配置走 OpenAI 兼容接口。
 - **站点登录**：需登录的站点通过 Puppeteer 管理 Cookie（与产品用户账号无关）。
-- **可选远端投递**：若 `config.json` 中 `**deliver.url`** 非空，在写库与 pipeline 完成后将条目以 `**{ sourceRef, items }**` JSON **POST** 到该 URL（由 `app/deliver/post.ts` 发送）；留空则仅本地消费。
+- **Webhook 投递**支持将处理后的条目推送到一个或多个完整的 HTTP(S) 地址。留空时仅在本地保存条目。
 - **Web 界面**：React/Vite 构建产物由后端托管；**Feeds** 等需 **邮箱校验**；`**/admin`** 需 `**users.role === 'admin'**`（可从 `**/me**` 进入）。
 
 ---
@@ -129,7 +129,7 @@ config.json sources / 信源采集器
   → 调度器触发 fetchItems
   → upsertItems
   → pipeline（每条一次）
-  → [可选] deliver.url POST（出站，非入站 API）
+  → [可选] Webhook POST（deliver.url 或 deliver.urls）
 ```
 
 消费侧：**RSS/XML**、`**/api/*`**、Web UI。
@@ -173,7 +173,33 @@ config.json sources / 信源采集器
 }
 ```
 
-`deliver.url` 非空时会对处理完成的条目向该 URL 发起出站 POST；留空则不投递。
+### Webhook 投递
+
+打开「设置 → Webhook 投递」，每行填写一个完整的接收地址。也可以直接在 `config.json` 中设置 `deliver.url`，或用 `deliver.urls` 数组配置多个地址。可选的 `deliver.token` 会作为 `Authorization: Bearer <token>` 发送到所有地址。
+
+每次抓取并完成 Pipeline 处理后，RssAny 会向每个地址 POST 一批非空条目。请求体为 `{ "sourceRef": "...", "items": [...] }`，其中 `sourceRef` 标识这批条目的来源。批次可能包含之前抓取过的条目，接收方可按 `guid` 去重。变更配置时不会推送信源列表。
+
+点击「发送测试条目」会向当前填写的地址发送同样格式的示例，`sourceRef` 固定为 `rssany-deliver-test`。测试可能触发下游流程。接收方返回 HTTP 2xx 即为成功，无需返回 JSON，也无需提供单独的测试接口。投递不会跟随重定向。
+
+旧版 `deliver.gateway` 和 `deliver.gateways` 已停用。继续使用原接收服务时，请把原来接收条目的完整地址（例如 `https://example.com/api/gateway/items`）填入 Webhook URL。RssAny 不会自动追加路径。
+
+#### 通过 MCP 配置和排查投递
+
+连接 RssAny MCP 后，可以直接告诉助手「先查看当前投递端点，再将全部端点替换为 `https://example.com/hooks/rssany`，不要发送测试条目」。请将示例 URL 换成自己的接收地址。
+
+| 工具 | 参数示例 | 作用 |
+| --- | --- | --- |
+| `list_webhooks` | `{}` | 查看端点序号、协议和主机、是否设置令牌。隐藏路径、查询参数及令牌。 |
+| `set_webhooks` | `{"urls":["https://example.com/hooks/rssany"]}` | 替换全部端点，后续抓取生效。传入 `{"urls":[]}` 停止投递。 |
+| `query_logs` | `{"category":"deliver","level":"warn","limit":10}` | 查询最近 10 条投递告警。 |
+
+新增或替换任意地址时，如未显式提供 `token`，原共享令牌会清除。仅删除部分地址或调整顺序时会保留令牌。建议在设置页填写密钥。保存配置不会触发测试。
+
+排查时可以把下面这句话发给助手。
+
+> 请用 `query_logs` 查询最近 10 条 Webhook 投递告警，参数用 `{"category":"deliver","level":"warn","limit":10}`。按信源、目标序号和错误原因汇总，不要展示密钥或完整的回调地址。
+
+测试结果直接显示在设置页。正式投递只记录失败日志，没有告警时仍需到接收端确认是否收到条目。
 
 ### `config.json` 的 `sources` 片段示例
 

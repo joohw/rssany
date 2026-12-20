@@ -61,7 +61,11 @@ export async function handleMcpJsonRpc(input: unknown): Promise<JsonRpcResponse 
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "rssany-local", version: getAppVersion() },
         instructions:
-          "Access local RssAny sources and indexed items. Collector tools can read, create, update, and delete user collectors.",
+          "Access local RssAny sources and indexed items. Collector tools can read, create, update, and delete user collectors. " +
+          "Use list_webhooks to inspect destinations and set_webhooks to replace all webhook URLs. " +
+          "Send a sample separately in /admin/deliver. " +
+          "Use query_logs with category 'deliver' and level 'warn' to investigate delivery failures. " +
+          "Confirm receipt with the receiver, since successful deliveries are not logged.",
       },
     };
   }

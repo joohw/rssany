@@ -47,7 +47,7 @@ describe("unified config", () => {
     const userDir = await mkdtemp(join(tmpdir(), "rssany-config-test-"));
     await writeFile(
       join(userDir, "config.json"),
-      JSON.stringify({ deliver: { gateway: "https://example.com/gateway" } }),
+      JSON.stringify({ deliver: { url: "https://example.com/webhook" } }),
     );
     await writeFile(join(userDir, "sources.json"), JSON.stringify({ sources: [{ ref: "https://example.com/feed" }] }));
     await writeFile(join(userDir, "sites.json"), JSON.stringify({ sites: { example: { enabled: true } } }));
@@ -61,7 +61,7 @@ describe("unified config", () => {
       sources: [{ ref: "https://example.com/feed" }],
       sites: { example: { enabled: true } },
       tags: ["AI"],
-      deliver: { gateway: "https://example.com/gateway" },
+      deliver: { url: "https://example.com/webhook" },
     });
     await expect(exists(join(userDir, "sources.json"))).resolves.toBe(false);
     await expect(exists(join(userDir, "sites.json"))).resolves.toBe(false);
@@ -74,6 +74,7 @@ describe("unified config", () => {
     expect(Array.isArray(config.sources)).toBe(true);
     expect(config.sites).toEqual({});
     expect(config.tags).toEqual([]);
+    expect(config.deliver).toEqual({ url: "", token: "" });
     expect(config.update).toEqual({ autoUpdate: true, autoRestart: true });
     expect(config).not.toHaveProperty("globalProxy");
     expect(config).not.toHaveProperty("proxyList");

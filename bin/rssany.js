@@ -147,8 +147,8 @@ function printUsage() {
   console.log("  --user-dir <path>, --dir <path>  指定用户数据目录（优先于 RSSANY_USER_DIR）");
   console.log("  --help, -h     显示帮助");
   console.log("  --version, -v  显示版本");
-  console.log("  rssany         自动启动服务并输出访问地址与投递 Gateway 状态");
-  console.log("  rssany status  只读输出服务与投递 Gateway 状态");
+  console.log("  rssany         自动启动服务并输出访问地址与 Webhook 投递状态");
+  console.log("  rssany status  只读输出服务与 Webhook 投递状态");
   console.log("  rssany start  后台启动服务并输出访问地址");
   console.log("  rssany stop   关闭后台服务并输出执行状态");
   console.log("  rssany reset  重置本地数据");
@@ -157,28 +157,19 @@ function printUsage() {
   console.log("  rssany update --no-restart  更新后保持停止状态");
 }
 
-async function readGateway() {
+async function printWebhookStatus() {
   try {
-    const config = JSON.parse(await readFile(configPath, "utf-8"));
-    const deliver = config?.deliver;
-    const gateway = typeof deliver?.gateway === "string" ? deliver.gateway.trim() : "";
-    if (gateway) return gateway.replace(/\/+$/, "");
-
-    for (const [key, suffix] of [
-      ["url", "items"],
-      ["sourcesUrl", "sources"],
-    ]) {
-      const legacyUrl = typeof deliver?.[key] === "string" ? deliver[key].trim() : "";
-      if (legacyUrl) {
-        return legacyUrl
-          .replace(new RegExp(`/${suffix}/?$`, "i"), "")
-          .replace(/\/+$/, "");
-      }
+    const { deliver } = JSON.parse(await readFile(configPath, "utf-8"));
+    const urls = [deliver?.url, ...(Array.isArray(deliver?.urls) ? deliver.urls : [])];
+    const targets = new Set(urls.filter((url) => typeof url === "string" && url.trim()).map((url) => url.trim()));
+    if (targets.size) {
+      console.log(`Webhook: 已配置 (${targets.size} 个地址)`);
+      return;
     }
   } catch {
     // 配置文件不存在或格式无效时视为未配置。
   }
-  return "";
+  console.log("Webhook: 未配置");
 }
 
 async function status() {
@@ -195,12 +186,7 @@ async function status() {
     if (pid != null) console.log(`PID 文件已失效: ${pid}`);
   }
 
-  await printGatewayStatus();
-}
-
-async function printGatewayStatus() {
-  const gateway = await readGateway();
-  console.log(gateway ? `Gateway: 已配置 (${gateway})` : "Gateway: 未配置");
+  await printWebhookStatus();
 }
 
 async function canConnectToServer(expectedPid = null) {
@@ -563,7 +549,7 @@ async function update() {
 
 if (!command) {
   await start();
-  await printGatewayStatus();
+  await printWebhookStatus();
 } else if (command === "status") {
   await status();
 } else if (command === "reset") {

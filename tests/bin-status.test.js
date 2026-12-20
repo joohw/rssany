@@ -33,13 +33,13 @@ async function runRssAny(args, userDir) {
 }
 
 describe("rssany status", () => {
-  it("reports an unconfigured gateway without starting the service", async () => {
+  it("reports an unconfigured webhook without starting the service", async () => {
     const userDir = await mkdtemp(join(tmpdir(), "rssany-status-test-"));
     const result = await runRssAny(["status"], userDir);
 
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("RssAny: 未运行");
-    expect(result.stdout).toContain("Gateway: 未配置");
+    expect(result.stdout).toContain("Webhook: 未配置");
     expect(result.stderr).toBe("");
   });
 
@@ -51,23 +51,24 @@ describe("rssany status", () => {
 
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(`RssAny 正在后台启动或尚未就绪 (pid ${process.pid})`);
-    expect(result.stdout).toContain("Gateway: 未配置");
+    expect(result.stdout).toContain("Webhook: 未配置");
     expect(result.stderr).toBe("");
   });
 
-  it("reports the configured gateway", async () => {
+  it("counts configured webhooks without printing secrets in URLs", async () => {
     const userDir = await mkdtemp(join(tmpdir(), "rssany-status-test-"));
     await mkdir(userDir, { recursive: true });
     await writeFile(
       join(userDir, "config.json"),
-      JSON.stringify({ deliver: { gateway: "https://example.com/api/gateway/" } }),
+      JSON.stringify({ deliver: { urls: ["https://example.com/hook/secret", "https://example.com/?secret"] } }),
       "utf-8",
     );
 
     const result = await runRssAny(["status"], userDir);
 
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("Gateway: 已配置 (https://example.com/api/gateway)");
+    expect(result.stdout).toContain("Webhook: 已配置 (2 个地址)");
+    expect(result.stdout).not.toContain("secret");
     expect(result.stderr).toBe("");
   });
 

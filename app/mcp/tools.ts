@@ -1,6 +1,7 @@
-// MCP 工具：读取本地 sources / SQLite，并管理用户采集器。
+// MCP 工具：读取本地 sources / SQLite，管理用户采集器和 Webhook。
 
 import { getItemById, getSourceStats, queryItems, queryLogs } from "../db/index.js";
+import { getDeliverConfig, saveDeliverConfig, type DeliverConfig } from "../config/deliver.js";
 import {
   deleteManagedCollector,
   listManagedCollectors,
@@ -102,6 +103,34 @@ const tools: McpToolDefinition[] = [
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: "list_webhooks",
+    description: "List outbound webhook destinations in delivery order. URLs are reduced to origins to protect secrets.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "set_webhooks",
+    description:
+      "Replace all outbound webhook URLs for future item batches. Use [] to disable delivery. No test is sent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        urls: {
+          type: "array",
+          items: { type: "string", format: "uri", minLength: 1 },
+          description: "Complete HTTP(S) URLs. Each receives POST {sourceRef, items} without any added path.",
+        },
+        token: {
+          type: "string",
+          description: "Shared bearer token. Omit to retain it only for existing URLs. Adding a new URL or passing an empty string clears the previous token.",
+        },
+      },
+      required: ["urls"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  },
+  {
     name: "list_collectors",
     description: "List collectors loaded from the local RssAny user collector directory.",
     inputSchema: {
@@ -154,6 +183,15 @@ const tools: McpToolDefinition[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
 ];
+
+/** Webhook 的路径和查询参数都可能含有密钥，MCP 只返回站点和对应的投递序号。 */
+function webhookSummary({ urls, token }: DeliverConfig) {
+  return {
+    enabled: urls.length > 0,
+    hasToken: Boolean(token),
+    endpoints: urls.map((url, i) => ({ target: i + 1, origin: new URL(url).origin })),
+  };
+}
 
 function textResult(value: unknown, isError = false): McpToolResult {
   return {
@@ -268,6 +306,22 @@ export async function callMcpTool(name: string, rawArgs: unknown): Promise<McpTo
         offset: boundedInteger(args, "offset", 0, 0, Number.MAX_SAFE_INTEGER),
       });
       return textResult({ logs: result.items, total: result.total });
+    }
+
+    if (name === "list_webhooks") {
+      return textResult(webhookSummary(await getDeliverConfig()));
+    }
+
+    if (name === "set_webhooks") {
+      if (Object.keys(args).some((key) => key !== "urls" && key !== "token")) {
+        throw new Error("set_webhooks 仅接受 urls 和可选的 token");
+      }
+      const { urls, token } = args;
+      if (!Array.isArray(urls) || urls.some((url) => typeof url !== "string" || !url.trim())) {
+        throw new Error("urls 必须是完整的 Webhook 地址数组，传入 [] 可停用投递");
+      }
+      const config = await saveDeliverConfig({ urls, token });
+      return textResult({ ok: true, ...webhookSummary(config) });
     }
 
     if (name === "list_collectors") {

@@ -37,7 +37,7 @@ Each source supports:
 ## Other sections
 
 - `pipeline.steps`: ordered active steps represented as `{ id }`. A step can be built in or loaded from the user pipeline directory. Use the pipeline management API instead of editing this list when possible.
-- `deliver`: configured gateways/token; configured destinations receive outbound items after persistence and pipeline processing.
+- Set `deliver.url` to a complete HTTP(S) webhook URL or `deliver.urls` to an array of URLs. Leave the addresses empty to disable delivery. The optional `deliver.token` is a shared bearer token. After pipeline processing each URL receives a JSON POST with `{ sourceRef, items }`. Source configuration is never included.
 - `llm`: optional provider/model/key settings used by extraction and pipeline features.
 - `tags`: system tag definitions.
 - proxy settings: global fallback proxy; source and collector values may override it.

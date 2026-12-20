@@ -408,8 +408,7 @@
     "steps": []
   },
   "deliver": {
-    "gateway": "",
-    "gateways": [],
+    "url": "",
     "token": ""
   },
   "update": {
