@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -23,34 +24,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Decide npm publish
-        id: npm_gate
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "NPM_TOKEN is not configured. Add it in GitHub repository secrets before publishing." >&2
-            exit 1
-          fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-
       - name: Setup Node
-        if: ${{ steps.npm_gate.outputs.publish == 'true' }}
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
+          package-manager-cache: false
           registry-url: "https://registry.npmjs.org"
 
       - name: Install dependencies
-        if: ${{ steps.npm_gate.outputs.publish == 'true' }}
         run: npm ci
 
       - name: Install React WebUI dependencies
-        if: ${{ steps.npm_gate.outputs.publish == 'true' }}
         run: npm ci --prefix app/webui-react
 
       - name: Sync package version from tag
-        if: ${{ steps.npm_gate.outputs.publish == 'true' && startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           target_version="${GITHUB_REF_NAME#v}"
           current_version="$(node -p "require('./package.json').version")"
@@ -61,9 +49,11 @@ jobs:
           fi
 
       - name: Sync package version from input
-        if: ${{ steps.npm_gate.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
         run: |
-          target_version="${{ github.event.inputs.version }}"
+          target_version="$INPUT_VERSION"
           current_version="$(node -p "require('./package.json').version")"
           if [ "$current_version" != "$target_version" ]; then
             npm version "$target_version" --no-git-tag-version
@@ -73,7 +63,6 @@ jobs:
 
       - name: Check published npm version
         id: npm_version
-        if: ${{ steps.npm_gate.outputs.publish == 'true' }}
         run: |
           version="$(node -p "require('./package.json').version")"
           if npm view "rssany@${version}" version >/dev/null 2>&1; then
@@ -84,7 +73,5 @@ jobs:
           fi
 
       - name: Publish npm package
-        if: ${{ steps.npm_gate.outputs.publish == 'true' && steps.npm_version.outputs.exists != 'true' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        if: ${{ steps.npm_version.outputs.exists != 'true' }}
         run: npm publish --access public
